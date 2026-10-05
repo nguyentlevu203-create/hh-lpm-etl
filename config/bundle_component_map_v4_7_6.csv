@@ -1,0 +1,11 @@
+bundle_sku,component_sku,qty_per_bundle,component_role,approved,note
+ST48441+ST99622+ 1 son dưỡng - v+HOPQUALPT+BONGTAM,ST48441,1,SOLD,1,"BOX NANG THOM component 1; EAN 3574661148441 confirmed in product_sku_alias_master"
+ST48441+ST99622+ 1 son dưỡng - v+HOPQUALPT+BONGTAM,ST99622,1,SOLD,1,"BOX NANG THOM component 2; EAN 3574661699622 confirmed in product_sku_alias_master"
+ST48441+ST99622+ 1 son dưỡng - v+HOPQUALPT+BONGTAM,1 son dưỡng - v,1,SOLD,1,"BLOCKED_BY_MISSING_PRODUCT_IDENTITY: lip balm variant abbreviated '- v' not confirmed against SD72373 (Bo Hat Mo) or SD39787 (2-pack Bo Hat Mo/Hanh Nhan/Argan); Variation field for this bundle only shows 'BOX NANG THOM', no scent detail. Left unresolved intentionally; do not guess."
+ST48441+ST99622+ 1 son dưỡng - v+HOPQUALPT+BONGTAM,HOPQUALPT,1,PACKAGING,1,"BOX NANG THOM gift-box packaging component; see config/non_revenue_gift_skus.csv"
+ST48441+ST99622+ 1 son dưỡng - v+HOPQUALPT+BONGTAM,BONGTAM,1,NON_STOCK_GIFT,1,"BOX NANG THOM bath-sponge gift component; see config/non_revenue_gift_skus.csv"
+ST99622+DT55885+1 son dưỡng - vàng+HOPQUALPT+KHAN,ST99622,1,SOLD,1,"BOX NANG CUON HUT component 1; EAN 3574661699622 confirmed in product_sku_alias_master"
+ST99622+DT55885+1 son dưỡng - vàng+HOPQUALPT+KHAN,DT55885,1,SOLD,1,"BOX NANG CUON HUT component 2; EAN 3574661755885 confirmed in product_sku_alias_master"
+ST99622+DT55885+1 son dưỡng - vàng+HOPQUALPT+KHAN,1 son dưỡng - vàng,1,SOLD,1,"BLOCKED_BY_MISSING_PRODUCT_IDENTITY: lip balm variant 'vang' not confirmed against SD72373 (Bo Hat Mo, no vang in name) or SD39787 (2-pack, no vang in name); Variation field for this bundle only shows 'BOX NANG CUON HUT', no scent detail. Left unresolved intentionally; do not guess."
+ST99622+DT55885+1 son dưỡng - vàng+HOPQUALPT+KHAN,HOPQUALPT,1,PACKAGING,1,"BOX NANG CUON HUT gift-box packaging component; see config/non_revenue_gift_skus.csv"
+ST99622+DT55885+1 son dưỡng - vàng+HOPQUALPT+KHAN,KHAN,1,NON_STOCK_GIFT,1,"BOX NANG CUON HUT towel gift component; see config/non_revenue_gift_skus.csv"

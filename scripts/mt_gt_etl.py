@@ -6,10 +6,12 @@ Writes only to mtgt.* tables and reads COGS from dim.product_costs.
 """
 from __future__ import annotations
 
+import csv
 import os
 import re
 import sys
 import traceback
+import unicodedata
 from datetime import date
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -47,8 +49,41 @@ SALES_DIR = BASE_IN / "1_sales_ledger"
 MASTER_DIR = BASE_IN / "2_master_data"
 SALES_OUT = BASE_OUT / "1_sales_ledger"
 MASTER_OUT = BASE_OUT / "2_master_data"
+NON_REVENUE_GIFT_MASTER = Path(
+    os.getenv("MTGT_NON_REVENUE_GIFT_MASTER", "config/non_revenue_gift_skus.csv")
+)
 
-MTGT_ETL_VERSION = "v4.23_mtgt_gross_doanh_so_ban_net_tong_thanh_toan"
+MTGT_ETL_VERSION = "v4.24_non_revenue_gift_packaging_reclassification"
+
+
+def _norm_code(value: object) -> str:
+    text = unicodedata.normalize("NFC", clean_code(value))
+    return re.sub(r"\s+", " ", text).strip().casefold()
+
+
+def load_non_revenue_gift_master(path: Path = NON_REVENUE_GIFT_MASTER) -> Dict[str, str]:
+    """Load the approved non-revenue gift/packaging SKU master.
+
+    Returns {normalized_source_sku: classification} for rows with
+    status=APPROVED and classification in {GIFT, PACKAGING}. Used only to
+    gate the qty_sale -> qty_gift reclassification below; it never changes
+    gross_revenue/net_revenue and never invents a new SKU.
+    """
+    out: Dict[str, str] = {}
+    if not path.exists():
+        return out
+    with path.open("r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        for raw in reader:
+            status = (raw.get("status") or "").strip().upper()
+            classification = (raw.get("classification") or "").strip().upper()
+            sku = raw.get("source_sku") or ""
+            if status != "APPROVED" or classification not in {"GIFT", "PACKAGING"}:
+                continue
+            key = _norm_code(sku)
+            if key:
+                out[key] = classification
+    return out
 
 
 def parse_period_from_filename(path: Path) -> date:
@@ -313,6 +348,7 @@ def process_sales_file(
     costs: Dict[str, float],
     cur,
     batch_id: int,
+    gift_master: Optional[Dict[str, str]] = None,
 ) -> Tuple[int, int]:
     df = read_smart_table(path, ["ngày chứng từ", "ngay chung tu", "số chứng từ", "so chung tu", "mã hàng", "ma hang"])
     if df.empty:
@@ -395,6 +431,28 @@ def process_sales_file(
         # Do not recompute revenue from quantity * unit_price.
         sales_amount = safe_num(row.get(c_sales_amount)) if c_sales_amount else 0.0
         total_payment = safe_num(row.get(c_total_payment)) if c_total_payment else 0.0
+
+        # v4.24 non-revenue gift/packaging reclassification.
+        # Some ledger lines record a free giveaway (gift bag, hair tie, gift
+        # box) under the "sold" quantity column with zero price/amount
+        # instead of under the "sl bán khuyến mại" (gift) column. Reclassify
+        # qty_sale -> qty_gift ONLY for SKUs on the approved
+        # config/non_revenue_gift_skus.csv master AND only when every
+        # zero-revenue condition holds, so revenue/COGS totals are provably
+        # unchanged (push qty and total COGS are preserved; only the
+        # sold/gift split shifts) and real returns/CVC lines are never
+        # touched.
+        if (
+            gift_master
+            and qty_sale > 0
+            and qty_return == 0
+            and unit_price == 0
+            and sales_amount == 0
+            and total_payment == 0
+            and _norm_code(product_code) in gift_master
+        ):
+            qty_gift += qty_sale
+            qty_sale = 0.0
 
         is_cvc = _is_cvc_line(product_code, product_name)
         if is_cvc:
@@ -533,6 +591,7 @@ def run_etl() -> int:
         costs = load_cost_map(cur)
         load_master_maps(cur, batch_id, customer_rows, employee_rows)
         ads_loaded = load_ads(cur, batch_id, ads_map)
+        gift_master = load_non_revenue_gift_master()
 
         for path in sales_files:
             period_month = sales_periods[path]
@@ -547,6 +606,7 @@ def run_etl() -> int:
                 costs,
                 cur,
                 batch_id,
+                gift_master,
             )
             total_loaded += loaded
             total_errors += errors
