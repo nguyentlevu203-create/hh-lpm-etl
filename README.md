@@ -46,8 +46,8 @@ Channels: **Nhanh.vn**, **Shopee**, **TikTok Shop**, **MT** (Modern Trade) and *
 - **Daily automated pipeline**: `run_daily_all.ps1` — DB check → 4 channel ETLs
   (`scripts/nhanh_etl.py`, `shopee_etl.py`, `tiktok_etl.py`, `mt_gt_etl.py`) → `send_staff_scorecard_emails.py`.
   This is the only scheduled/automated entry point.
-- **CEO Daily P&L (manual, current = v4.7.4)**: `run_daily_pnl_v4_7_4.ps1`, contract in
-  `docs/CEO_DAILY_PNL_V4_7_4_CONTRACT.md`.
+- **CEO Daily P&L (manual, current = v4.7.7)**: `run_daily_pnl_v4_7_7.ps1`, contract in
+  `docs/CEO_DAILY_PNL_V4_7_7_CONTRACT.md`.
 - **CEO Control Tower / weekly-monthly Growth packages**: manual/out-of-band builders — see CLAUDE.md's
   "Reporting architecture" section for the current entry points and how they differ from the daily
   pipeline.

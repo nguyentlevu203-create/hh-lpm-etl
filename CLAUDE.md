@@ -47,9 +47,11 @@ in `api/routers/ceo.py`, never inside a channel ETL script.
 - **Weekly/monthly CEO Growth package builder (current):**
   `scripts/build_ceo_growth_package_v3_3_week_month.py`, emailed via
   `scripts/send_ceo_growth_week_month_excel_report.py`.
-- **CEO Daily P&L package builder (current):** `scripts/build_ceo_daily_pnl_package_v4_7_4.py`,
-  validated by `scripts/validate_ceo_daily_pnl_package_v4_7_4.py`, run via `run_daily_pnl_v4_7_4.ps1`,
-  contract documented in `docs/CEO_DAILY_PNL_V4_7_4_CONTRACT.md`. Adds product mapping (short-SKU/EAN
+- **CEO Daily P&L package builder (current = v4.7.7):** `scripts/build_ceo_daily_pnl_package_v4_7_7.py`,
+  validated by `scripts/validate_ceo_daily_pnl_package_v4_7_7.py`, run via `run_daily_pnl_v4_7_7.ps1`,
+  contract documented in `docs/CEO_DAILY_PNL_V4_7_7_CONTRACT.md` (approved Nhanh label aliases; Parent
+  NHANH = financial ACTUAL = mapped leaf + `_UNALLOCATED`, with reconciliation gates). Layered on v4.7.6
+  (SKU/gift/bundle mapping) → v4.7.5 (GT/NV001 split) → v4.7.4, which adds product mapping (short-SKU/EAN
   alias identity), Shopee gift classification, and inventory push visibility on top of the v4.7.3 (HF1)
   layer, which itself is additive on the validated v4.6.1 financial/status contract (unchanged waterfall,
   no EBITDA) — see "Current vs legacy" below for the full chain. Sent individually per recipient via
@@ -88,8 +90,9 @@ were both deleted during the 2026-08-19 repo cleanup.)
 earlier `v4_0`/`v4_1` are confirmed dead per `docs/PRODUCTION_CLEANUP_INVENTORY.md` — not loaded by
 anything current) → `v4_6` → `v4_6_1` (financial/status contract baseline, still the authoritative source
 the v4.7.x layer rebuilds prior periods from) → `v4_7` → `v4_7_1` → `v4_7_2` → `v4_7_3` (HF1) →
-**`v4_7_4` = CURRENT**, confirmed by `BUNDLE_MANIFEST.json`'s `"release": "v4.7.4"`. The builder/validator
-chain is an `importlib`-loaded cascade — `v4_7_4` loads `v4_7_3` loads `v4_7_2` ... down to `v4_5`
+`v4_7_4` → `v4_7_5` → `v4_7_6` → **`v4_7_7` = CURRENT** (`run_daily_pnl_v4_7_7.ps1`;
+`BUNDLE_MANIFEST.json` still only describes the v4.7.4 overlay bundle). The builder/validator
+chain is an `importlib`-loaded cascade — `v4_7_7` loads `v4_7_6` ... loads `v4_7_3` loads `v4_7_2` ... down to `v4_5`
 (builder) / `v4_6` (validator, no earlier link) — every intermediate file is load-bearing; do not delete
 any link without first flattening the chain (see `docs/PRODUCTION_CLEANUP_INVENTORY.md`'s high-risk-phase
 notes). Each `v4_7*` step is purely additive on top of v4.6.1's P&L waterfall — see

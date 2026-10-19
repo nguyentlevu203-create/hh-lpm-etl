@@ -61,6 +61,16 @@ ALLOWED_LABELS = {
     "Web - lepetitmarseillais.vn",
     "OA - LPM Vietnam",
     "INSTAGRAM",
+
+    # v4.7.7 business-owner approved exact aliases / campaign labels. Exact
+    # match after outer trim only. Leaf mapping (-> FB_LPM_VIETNAM /
+    # FB_LPM_VIETNAM_168 / ZALO_OA_LPM) lives in
+    # build_ceo_daily_pnl_package_v4_7_7.py; see docs/CEO_DAILY_PNL_V4_7_7_CONTRACT.md.
+    "FB - LPM Vietnam 168, SET QUA 20/10",
+    "FB - LPM Vietnam, SET QUA 20/10",
+    "FB - LPM Việt Nam",
+    "FB - LPM Việt Nam, SET QUA 20/10",
+    "OA - LPM Vietnam, SET QUA 20/10",
 }
 
 # v2.12 exact Nhanh business rules.
