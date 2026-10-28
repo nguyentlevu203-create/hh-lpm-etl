@@ -66,6 +66,15 @@ DIRS = {
 }
 
 
+# Approved short SKU -> EAN identities (same file the CEO P&L v4.7.6+ layer uses).
+TIKTOK_SKU_ALIAS_FILE = Path(os.getenv(
+    "TIKTOK_SKU_ALIAS_FILE",
+    str(Path(__file__).resolve().parents[1] / "config" / "product_sku_alias_master_v4_7_6.csv"),
+))
+# Explicit multiplier component, e.g. "ST01172 x 2" (same syntax as CEO P&L v4.7.4 parse_composite_sku).
+TIKTOK_COMBO_MULTIPLIER_RE = re.compile(r"(.+?)\s+[xX×]\s*(\d+(?:\.\d+)?)")
+COST_TOL = 0.005
+
 TIKTOK_ADS_COST_HEADERS = ["Chi phí", "Cost"]
 TIKTOK_ADS_VAT_RATE = 0.10
 TIKTOK_SHIPPED_TIME_HEADER = "Shipped Time"
@@ -479,22 +488,45 @@ def split_combo_sku(raw_sku: object) -> List[str]:
     return [part.strip() for part in s.split("+") if part and part.strip()]
 
 
+def parse_combo_component(part: str, costs: Dict[str, float]) -> Tuple[str, float]:
+    """Return (component code, quantity) for one "+"-separated component.
+
+    An exact dim.product_costs code always wins. Otherwise an explicit
+    "<code> x <N>" suffix means N units of <code>: "ST01172 x 2" -> ("ST01172", 2).
+    """
+    if clean_code(part) in costs:
+        return part, 1.0
+    m = TIKTOK_COMBO_MULTIPLIER_RE.fullmatch(part.strip())
+    if not m or float(m.group(2)) <= 0:
+        return part, 1.0
+    return m.group(1).strip(), float(m.group(2))
+
+
+def combo_components(raw_sku: object, costs: Dict[str, float]) -> List[Tuple[str, float]]:
+    return [parse_combo_component(part, costs) for part in split_combo_sku(raw_sku)]
+
+
+def is_combo_sku(components: List[Tuple[str, float]]) -> bool:
+    return len(components) > 1 or any(qty != 1.0 for _, qty in components)
+
+
 def missing_combo_cost_parts(raw_sku: object, costs: Dict[str, float]) -> List[str]:
     """Return missing COGS component codes for combo SKUs only.
 
-    Single SKUs keep the existing lookup behavior. Combo SKUs must be exact:
-    every component after splitting by "+" must exist in dim.product_costs,
-    otherwise ETL stops instead of silently using 0 cost.
+    Single SKUs keep the existing lookup behavior. Combo SKUs ("A+B" or "A x N")
+    must be exact: every component must exist in dim.product_costs (or be an
+    approved alias of a costed EAN), otherwise ETL stops instead of silently
+    using 0 cost.
     """
-    parts = split_combo_sku(raw_sku)
-    if len(parts) <= 1:
+    components = combo_components(raw_sku, costs)
+    if not is_combo_sku(components):
         return []
 
     missing: List[str] = []
-    for part in parts:
-        key = clean_code(part)
+    for code, _qty in components:
+        key = clean_code(code)
         if key not in costs:
-            missing.append(part)
+            missing.append(code)
     return missing
 
 
@@ -503,17 +535,61 @@ def combo_unit_cogs(raw_sku: object, costs: Dict[str, float]) -> float:
 
     - Normal SKU: use the existing lookup_unit_cost() behavior.
     - Combo SKU A+B+C: unit cost = cost(A) + cost(B) + cost(C).
+    - Multiplier SKU "A x N" (also inside A+B): unit cost = N × cost(A).
 
     This function intentionally does not remove accents or hyphens from
     component text before passing it into lookup_unit_cost(). lookup_unit_cost()
     and dim.product_costs normalization remain the single source of truth.
     """
-    parts = split_combo_sku(raw_sku)
-    if not parts:
+    components = combo_components(raw_sku, costs)
+    if not components:
         return 0.0
-    if len(parts) == 1:
-        return safe_num(lookup_unit_cost(parts[0], costs))
-    return float(sum(safe_num(lookup_unit_cost(part, costs)) for part in parts))
+    return float(sum(qty * safe_num(lookup_unit_cost(code, costs)) for code, qty in components))
+
+
+def load_approved_alias_map(path: Path = TIKTOK_SKU_ALIAS_FILE) -> Dict[str, str]:
+    """Approved short SKU -> canonical EAN. One short SKU may map to only one EAN."""
+    if not path.exists():
+        raise FileNotFoundError(f"Missing SKU alias master: {path}")
+    df = pd.read_csv(path, dtype=str, encoding="utf-8-sig").fillna("")
+    required = {"canonical_ean", "short_sku", "status"}
+    if not required.issubset(df.columns):
+        raise ValueError(f"SKU alias master missing columns: {sorted(required - set(df.columns))}")
+    alias: Dict[str, str] = {}
+    for _, row in df.iterrows():
+        if row["status"].strip().upper() != "APPROVED":
+            continue
+        short, ean = clean_code(row["short_sku"]), clean_code(row["canonical_ean"])
+        if not short or not re.fullmatch(r"\d{8,14}", ean):
+            continue
+        if short in alias and alias[short] != ean:
+            raise ValueError(f"SKU alias master conflict: {short} maps to both {alias[short]} and {ean}")
+        alias[short] = ean
+    return alias
+
+
+def extend_costs_with_aliases(costs: Dict[str, float], alias: Dict[str, str]) -> Tuple[Dict[str, float], List[str]]:
+    """Give an approved short SKU the cost of its EAN when the short SKU itself has
+    no positive dim.product_costs row. Every costed identity of the EAN (the EAN
+    and its other approved short SKUs) must agree; conflicting aliases are skipped
+    and returned. Existing positive costs are never overwritten.
+    """
+    by_ean: Dict[str, List[str]] = {}
+    for short, ean in alias.items():
+        by_ean.setdefault(ean, []).append(short)
+    out = dict(costs)
+    conflicts: List[str] = []
+    for short, ean in sorted(alias.items()):
+        if costs.get(short, 0.0) > 0:
+            continue
+        known = {k: costs[k] for k in [ean] + by_ean[ean] if costs.get(k, 0.0) > 0}
+        if not known:
+            continue
+        if max(known.values()) - min(known.values()) > COST_TOL:
+            conflicts.append(f"{short} -> {ean}: {known}")
+            continue
+        out[short] = next(iter(known.values()))
+    return out, conflicts
 
 
 def read_master_maps() -> Tuple[Dict[str, str], Dict[str, float]]:
@@ -665,6 +741,8 @@ def process_orders(costs: Dict[str, float], cat_map: Dict[str, str]) -> Tuple[pd
     # Exact combo SKU COGS handling.
     # Example: DG37429+DX74752+1 BÁNH-XP+TUICOGAI-63
     # unit_cogs = cost(DG37429) + cost(DX74752) + cost(1 BÁNH-XP) + cost(TUICOGAI-63).
+    # Multiplier: ST01172 x 2 -> unit_cogs = 2 × cost(ST01172). Approved short SKU aliases
+    # (e.g. 1172 -> EAN 3574661701172) carry their EAN cost via extend_costs_with_aliases().
     # If any combo component is missing in dim.product_costs, stop the ETL to avoid silent wrong COGS.
     df_o["__combo_parts"] = df_o["seller_sku"].map(split_combo_sku)
     df_o["__combo_parts_text"] = df_o["__combo_parts"].map(lambda parts: " + ".join(parts))
@@ -1367,6 +1445,9 @@ def main() -> int:
         with connect() as conn:
             with conn.cursor() as cur:
                 costs = load_cost_map(cur)
+        costs, alias_conflicts = extend_costs_with_aliases(costs, load_approved_alias_map())
+        for conflict in alias_conflicts:
+            print(f"⚠️ TikTok SKU alias bỏ qua do giá vốn không thống nhất: {conflict}")
         live_costs, live_files = process_live_costs()
         fact_df, item_df, order_files = process_orders(costs, cat_map)
         if not fact_df.empty:
