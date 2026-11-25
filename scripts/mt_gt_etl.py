@@ -53,7 +53,19 @@ NON_REVENUE_GIFT_MASTER = Path(
     os.getenv("MTGT_NON_REVENUE_GIFT_MASTER", "config/non_revenue_gift_skus.csv")
 )
 
-MTGT_ETL_VERSION = "v4.24_non_revenue_gift_packaging_reclassification"
+# v4.25: approved combo codes are costed from their components (same bundle map
+# and alias master the CEO P&L v4.7.6+ layer uses for inventory identity).
+BUNDLE_COMPONENT_MAP = Path(
+    os.getenv("MTGT_BUNDLE_COMPONENT_MAP", "config/bundle_component_map_v4_7_6.csv")
+)
+SKU_ALIAS_MASTER = Path(
+    os.getenv("MTGT_SKU_ALIAS_MASTER", "config/product_sku_alias_master_v4_7_6.csv")
+)
+# Components that are real stock and must carry a dim.product_costs cost.
+# PACKAGING / NON_STOCK_GIFT components use their cost row when one exists, else 0.
+BUNDLE_COST_REQUIRED_ROLES = {"SOLD", "GIFT", "UNSPECIFIED"}
+
+MTGT_ETL_VERSION = "v4.25_bundle_component_cogs"
 
 
 def _norm_code(value: object) -> str:
@@ -84,6 +96,86 @@ def load_non_revenue_gift_master(path: Path = NON_REVENUE_GIFT_MASTER) -> Dict[s
             if key:
                 out[key] = classification
     return out
+
+
+def load_bundle_component_map(path: Path = BUNDLE_COMPONENT_MAP) -> Dict[str, List[Tuple[str, float, str]]]:
+    """Load approved combo definitions: {normalized bundle code: [(component, qty, role)]}."""
+    out: Dict[str, List[Tuple[str, float, str]]] = {}
+    if not path.exists():
+        return out
+    with path.open("r", encoding="utf-8-sig", newline="") as f:
+        for raw in csv.DictReader(f):
+            if (raw.get("approved") or "").strip().lower() not in {"1", "true", "yes", "y"}:
+                continue
+            bundle = _norm_code(raw.get("bundle_sku") or "")
+            comp = clean_code(raw.get("component_sku") or "")
+            try:
+                qty = float(raw.get("qty_per_bundle") or 1.0)
+            except (TypeError, ValueError):
+                qty = 1.0
+            role = (raw.get("component_role") or "").strip().upper() or "UNSPECIFIED"
+            if bundle and comp and qty > 0:
+                out.setdefault(bundle, []).append((comp, qty, role))
+    return out
+
+
+def load_alias_short_to_ean(path: Path = SKU_ALIAS_MASTER) -> Dict[str, str]:
+    """Approved short SKU -> EAN. A short SKU mapped to more than one EAN is dropped."""
+    seen: Dict[str, set] = {}
+    if not path.exists():
+        return {}
+    with path.open("r", encoding="utf-8-sig", newline="") as f:
+        for raw in csv.DictReader(f):
+            if (raw.get("status") or "").strip().upper() != "APPROVED":
+                continue
+            short = clean_code(raw.get("short_sku") or "")
+            ean = clean_code(raw.get("canonical_ean") or "")
+            if short and ean:
+                seen.setdefault(short, set()).add(ean)
+    return {s: next(iter(e)) for s, e in seen.items() if len(e) == 1}
+
+
+def _component_unit_cost(code: str, costs: Dict[str, float], alias_to_ean: Dict[str, str]) -> Optional[float]:
+    """Exact dim.product_costs code first, then the approved alias EAN; None if neither is costed."""
+    key = clean_code(code)
+    if key in costs:
+        return float(costs[key] or 0.0)
+    ean = alias_to_ean.get(key)
+    if ean and ean in costs:
+        return float(costs[ean] or 0.0)
+    return None
+
+
+def bundle_unit_cogs(
+    product_code: str,
+    bundle_map: Dict[str, List[Tuple[str, float, str]]],
+    costs: Dict[str, float],
+    alias_to_ean: Dict[str, str],
+) -> Optional[float]:
+    """Unit COGS of an approved combo = sum(qty x component cost); None if not a mapped combo.
+
+    Raises ValueError when a stock component (SOLD/GIFT/UNSPECIFIED) has no cost,
+    so the whole load rolls back instead of silently storing 0 COGS.
+    """
+    components = bundle_map.get(_norm_code(product_code))
+    if not components:
+        return None
+    total = 0.0
+    missing: List[str] = []
+    for comp, qty, role in components:
+        cost = _component_unit_cost(comp, costs, alias_to_ean)
+        if cost is None:
+            if role in BUNDLE_COST_REQUIRED_ROLES:
+                missing.append(comp)
+                continue
+            cost = 0.0
+        total += qty * cost
+    if missing:
+        raise ValueError(
+            f"Combo MT/GT '{product_code}' thiếu giá vốn cho thành phần {missing} trong dim.product_costs "
+            "(bundle_component_map_v4_7_6). Dừng ETL để không ghi COGS = 0."
+        )
+    return total
 
 
 def parse_period_from_filename(path: Path) -> date:
@@ -349,6 +441,8 @@ def process_sales_file(
     cur,
     batch_id: int,
     gift_master: Optional[Dict[str, str]] = None,
+    bundle_map: Optional[Dict[str, List[Tuple[str, float, str]]]] = None,
+    alias_to_ean: Optional[Dict[str, str]] = None,
 ) -> Tuple[int, int]:
     df = read_smart_table(path, ["ngày chứng từ", "ngay chung tu", "số chứng từ", "so chung tu", "mã hàng", "ma hang"])
     if df.empty:
@@ -469,7 +563,14 @@ def process_sales_file(
             cvc_amount = 0.0
             line_type = "RETURN" if (qty_return > 0 or qty_net < 0 or net_revenue < 0) else "SALE"
             barcode = clean_code(row.get(c_barcode)) if c_barcode else ""
-            unit_cogs = lookup_unit_cost(barcode or product_code, costs)
+            cost_code = barcode or product_code
+            unit_cogs = lookup_unit_cost(cost_code, costs)
+            # v4.25: an approved combo without its own cost row is costed from
+            # its components; codes with an exact cost row keep that cost.
+            if bundle_map and clean_code(cost_code) not in costs:
+                combo_cogs = bundle_unit_cogs(product_code, bundle_map, costs, alias_to_ean or {})
+                if combo_cogs is not None:
+                    unit_cogs = combo_cogs
 
         barcode = clean_code(row.get(c_barcode)) if c_barcode else ""
         if line_type != "CVC" and qty_net == 0 and gross_revenue == 0 and net_revenue == 0:
@@ -592,6 +693,8 @@ def run_etl() -> int:
         load_master_maps(cur, batch_id, customer_rows, employee_rows)
         ads_loaded = load_ads(cur, batch_id, ads_map)
         gift_master = load_non_revenue_gift_master()
+        bundle_map = load_bundle_component_map()
+        alias_to_ean = load_alias_short_to_ean()
 
         for path in sales_files:
             period_month = sales_periods[path]
@@ -607,6 +710,8 @@ def run_etl() -> int:
                 cur,
                 batch_id,
                 gift_master,
+                bundle_map,
+                alias_to_ean,
             )
             total_loaded += loaded
             total_errors += errors
