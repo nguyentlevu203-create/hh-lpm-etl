@@ -6,9 +6,15 @@ Safety/production contract:
 - Each enabled recipient gets a distinct email; no shared To/Cc/Bcc list.
 - Gmail credentials come from environment variables only.
 - The Excel attachment is validated before sending.
-- Optional package JSON gate blocks send when data_quality.can_send is false.
+- Mandatory read-only preflight (ceo_send_preflight.py) for every mode:
+  ETL_GATE (critical ETL batches fresh + success), PACKAGE_GATE (canonical
+  v4.7.9 package for the date, can_send is True) and WORKBOOK_GATE. Any FAIL
+  blocks --validate-only, --dry-run and real send alike. Nothing overrides it.
 - Local JSONL audit log prevents accidental duplicate sends unless --force is used.
+  --force only bypasses that duplicate guard, never a quality gate.
 - --dry-run writes one .eml preview per recipient and sends nothing.
+- --preview-unsafe (developer only) writes .eml previews even when gates FAIL;
+  it has no SMTP path at all.
 """
 
 from __future__ import annotations
@@ -31,6 +37,9 @@ from email.utils import formataddr, make_msgid
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from xml.etree import ElementTree as ET
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ceo_send_preflight as preflight  # noqa: E402
 
 
 REPORT_TYPE = "CEO_DAILY_PNL_EXCEL_INDIVIDUAL"
@@ -494,12 +503,13 @@ def main() -> int:
     ap.add_argument("--date", required=True, help="Report date YYYY-MM-DD")
     ap.add_argument("--xlsx", required=True, help="Approved CEO Daily .xlsx file")
     ap.add_argument("--recipients", required=True, help="CSV with columns: name,email,enabled")
-    ap.add_argument("--package", default="", help="Optional validated CEO package JSON for DQ gate and KPI summary")
+    ap.add_argument("--package", default="", help="REQUIRED canonical CEO package JSON outbox/packages/ceo_daily_pnl_package_v4_7_9_<DATE>.json")
     ap.add_argument("--subject", default="", help="Optional subject. Default: [CEO DAILY] Báo cáo ngày DD/MM/YYYY")
     ap.add_argument("--from-name", default=env_first("GMAIL_FROM_NAME", "SMTP_FROM_NAME", default="HOÀNG HÀ DISTRIBUTION"))
     ap.add_argument("--dry-run", action="store_true", help="Write one .eml per recipient; send nothing")
     ap.add_argument("--validate-only", action="store_true", help="Validate workbook/recipients/package and exit")
-    ap.add_argument("--force", action="store_true", help="Resend even if same report file/date was already SENT to recipient")
+    ap.add_argument("--force", action="store_true", help="Resend even if same report file/date was already SENT to recipient (duplicate guard only; never bypasses quality gates)")
+    ap.add_argument("--preview-unsafe", action="store_true", help="Developer preview: write .eml even if gates FAIL; never connects to SMTP")
     ap.add_argument("--only-email", action="append", default=[], help="Send/preview only this email; may be repeated")
     ap.add_argument("--delay-seconds", type=float, default=1.0, help="Delay between individual sends; default 1 second")
     ap.add_argument("--eml-out-dir", default="outbox/email_drafts/ceo_daily_individual")
@@ -512,9 +522,28 @@ def main() -> int:
     recipients_path = Path(args.recipients)
     package_path = Path(args.package) if args.package else None
     log_path = Path(args.log_path)
+    if args.preview_unsafe:
+        # No SMTP path: forced to dry-run, separate draft folder.
+        args.dry_run = True
+        args.eml_out_dir = str(Path(args.eml_out_dir).parent / (Path(args.eml_out_dir).name + "_UNSAFE_PREVIEW"))
 
     workbook_meta = validate_xlsx(xlsx_path)
-    package, package_meta = load_package(package_path, report_date)
+    gates = preflight.run_preflight(report_date, package_path, xlsx_path)
+    preflight.print_gate_summary(gates)
+    if not gates["ok"]:
+        if not args.preview_unsafe:
+            raise SendError(
+                f"CEO email blocked by preflight: ETL_GATE={gates['ETL_GATE']} "
+                f"PACKAGE_GATE={gates['PACKAGE_GATE']} WORKBOOK_GATE={gates['WORKBOOK_GATE']}. No email sent."
+            )
+        print("PREVIEW-UNSAFE: gates FAILED; writing .eml previews only, SMTP is never used.")
+    if args.preview_unsafe:
+        try:
+            package, package_meta = load_package(package_path, report_date)
+        except SendError as exc:
+            package, package_meta = None, {"provided": bool(package_path), "unsafe_preview_error": str(exc)}
+    else:
+        package, package_meta = load_package(package_path, report_date)
     recipients = load_recipients(recipients_path, args.only_email)
     headline = package_headline(package)
     subject = args.subject.strip() or f"[CEO DAILY] Báo cáo ngày {display_date}"
@@ -527,6 +556,7 @@ def main() -> int:
         "recipient_count": len(recipients),
         "recipients": [r["email"] for r in recipients],
         "individual_delivery": True,
+        "gates": {k: gates[k] for k in ("ETL_GATE", "PACKAGE_GATE", "WORKBOOK_GATE")},
     }, ensure_ascii=False, indent=2))
 
     if args.validate_only:
@@ -541,6 +571,9 @@ def main() -> int:
     smtp: Optional[smtplib.SMTP] = None
     sender_email = dry_sender
     if not args.dry_run:
+        # Last line of defence before SMTP: real send only with every gate PASS.
+        if args.preview_unsafe or not gates["ok"]:
+            raise SendError("Refusing SMTP: preflight gates not all PASS.")
         smtp, sender_email = connect_smtp()
 
     sent_count = 0
@@ -579,7 +612,7 @@ def main() -> int:
                 eml_path = write_eml(msg, Path(args.eml_out_dir), report_date, recipient["email"])
                 print(f"DRY RUN {recipient['email']} -> {eml_path}")
                 append_log(log_path, {
-                    "status": "DRY_RUN",
+                    "status": "UNSAFE_PREVIEW" if args.preview_unsafe else "DRY_RUN",
                     "audit_key": key,
                     "report_date": report_date,
                     "recipient_name": recipient["name"],

@@ -66,6 +66,14 @@ RETURN_FEE_CANCELLED = float(os.getenv("SHOPEE_RETURN_FEE_CANCELLED", "30000"))
 # named exactly "SKU phân loại hàng" after harmless header whitespace cleanup.
 # Never fall back to "SKU sản phẩm", "sku", barcode, or any fuzzy SKU column.
 SHOPEE_SELLER_SKU_HEADER = "SKU phân loại hàng"
+# Audit-only context columns (never used to derive seller_sku).
+SHOPEE_VARIATION_NAME_HEADER = "Tên phân loại hàng"
+SHOPEE_PARENT_SKU_HEADER = "SKU sản phẩm"
+
+# etl.import_errors codes for the fail-closed COGS gate.
+MISSING_SELLER_SKU_FOR_PAID_ITEM = "MISSING_SELLER_SKU_FOR_PAID_ITEM"
+MISSING_AUTHORITATIVE_COGS = "MISSING_AUTHORITATIVE_COGS"
+GIFT_ITEM_BLANK_SELLER_SKU = "GIFT_ITEM_BLANK_SELLER_SKU"
 
 
 SHOPEE_ADS_COST_HEADER = "Chi phí"
@@ -121,10 +129,14 @@ def lookup_shopee_combo_unit_cogs_strict(raw_sku: object, costs: Dict[str, float
     - A normal SKU uses its own unit COGS from dim.product_costs.
     - A combo SKU like A+B+C uses SUM(unit COGS of A, B, C).
     - If any component is missing, stop ETL instead of silently using 0.
+    - A blank SKU has no authoritative cost: raise instead of returning 0.
     """
     parts = split_shopee_combo_sku(raw_sku)
     if not parts:
-        return 0.0
+        raise ValueError(
+            f"{MISSING_SELLER_SKU_FOR_PAID_ITEM}: '{SHOPEE_SELLER_SKU_HEADER}' trống, "
+            "không có giá vốn hợp lệ (không được dùng unit_cogs=0)."
+        )
     missing = [part for part in parts if part not in costs]
     if missing:
         raise ValueError(
@@ -132,6 +144,86 @@ def lookup_shopee_combo_unit_cogs_strict(raw_sku: object, costs: Dict[str, float
             f"seller_sku='{clean_code(raw_sku)}', missing={missing}, parts={parts}"
         )
     return float(sum(safe_num(costs.get(part, 0.0)) for part in parts))
+
+
+class ShopeeItemCogsBlockedError(ValueError):
+    """Raised before any shopee.* write when an active item has no authoritative COGS."""
+
+    def __init__(self, message: str, blockers: List[dict]):
+        super().__init__(message)
+        self.blockers = blockers
+
+
+def find_shopee_item_cogs_blockers(orders: Iterable[dict], costs: Dict[str, float]) -> List[dict]:
+    """Fail-closed COGS gate for non-cancelled Shopee items.
+
+    - Sold (non-gift) item with blank "SKU phân loại hàng"
+      -> MISSING_SELLER_SKU_FOR_PAID_ITEM (would otherwise load unit_cogs=0).
+    - Any item whose SKU / combo component is missing from dim.product_costs
+      -> MISSING_AUTHORITATIVE_COGS (same scope as the previous combo check).
+    Cancelled orders carry unit_cogs=0 by owner rule and are not checked.
+    Free gifts with a blank SKU follow the gift contract and are not blockers;
+    see shopee_gift_blank_sku_items().
+    """
+    blockers: List[dict] = []
+    for r in orders:
+        if bool(r.get("is_cancelled", False)):
+            continue
+        for line_no, item in enumerate(r["items"], start=1):
+            sku = item.get("sku", "")
+            if not sku:
+                if item.get("is_gift"):
+                    continue
+                reason, missing = MISSING_SELLER_SKU_FOR_PAID_ITEM, []
+            else:
+                missing = missing_shopee_combo_cogs_parts(sku, costs)
+                if not missing:
+                    continue
+                reason = MISSING_AUTHORITATIVE_COGS
+            blockers.append({
+                "reason": reason,
+                "external_order_id": r.get("ext_id"),
+                "shop_label": r.get("shop_label"),
+                "line_no": line_no,
+                "parent_sku": item.get("parent_sku"),
+                "product_name": item.get("name"),
+                "variation_name": item.get("variation_name"),
+                "quantity": item.get("qty"),
+                "effective_price": item.get("effective_price"),
+                "raw_sku": item.get("raw_sku", sku),
+                "seller_sku": sku,
+                "sku_parts": split_shopee_combo_sku(sku),
+                "missing_parts": missing,
+                "source_file": r.get("source_file"),
+                "raw": item.get("raw", {}),
+            })
+    return blockers
+
+
+def shopee_gift_blank_sku_items(orders: Iterable[dict]) -> List[dict]:
+    """Non-cancelled free-gift items with a blank SKU (audit only, not blocking)."""
+    return [
+        {"external_order_id": r.get("ext_id"), "line_no": line_no, "product_name": item.get("name"),
+         "variation_name": item.get("variation_name"), "quantity": item.get("qty"), "source_file": r.get("source_file")}
+        for r in orders if not bool(r.get("is_cancelled", False))
+        for line_no, item in enumerate(r["items"], start=1)
+        if not item.get("sku") and item.get("is_gift")
+    ]
+
+
+def resolve_shopee_item_unit_cogs(order: dict, item: dict, costs: Dict[str, float]) -> float:
+    """unit_cogs written to shopee.order_items.
+
+    Cancelled -> 0 (owner Excel rule). Blank-SKU free gift -> 0 under the gift
+    contract (no identity to cost; audited by shopee_gift_blank_sku_items).
+    Everything else must resolve strictly; a blank sold SKU raises.
+    """
+    if bool(order.get("is_cancelled", False)):
+        return 0.0
+    sku = item.get("sku", "")
+    if not sku and item.get("is_gift"):
+        return 0.0
+    return lookup_shopee_combo_unit_cogs_strict(sku, costs)
 
 
 def find_exact_header(columns: Iterable[object], required_name: str) -> str:
@@ -390,6 +482,8 @@ def process_order_files(aff_map: Dict[str, float], pay_map: Dict[str, float]) ->
                 "Không thể phân loại hàng tặng (v4.7.9) nếu thiếu giá bán thực tế."
             )
         c_package_code = find_optional_exact_header(df.columns, "Mã Kiện Hàng")
+        c_variation = find_optional_exact_header(df.columns, SHOPEE_VARIATION_NAME_HEADER)
+        c_parent_sku = find_optional_exact_header(df.columns, SHOPEE_PARENT_SKU_HEADER)
 
         require_columns(df, [
             c_id, c_st, c_dt, c_sku, c_fix, c_svc, c_pay, c_paid,
@@ -488,6 +582,11 @@ def process_order_files(aff_map: Dict[str, float], pay_map: Dict[str, float]) ->
                     "sku": seller_sku_exact,
                     "seller_sku_source_column": c_sku,
                     "sku_parts": split_shopee_combo_sku(seller_sku_exact),
+                    # Audit context for the COGS gate only.
+                    "raw_sku": safe_text(item.get(c_sku, ""), 255),
+                    "variation_name": safe_text(item.get(c_variation, ""), 500) if c_variation is not None else None,
+                    "parent_sku": clean_code(item.get(c_parent_sku, "")) if c_parent_sku is not None else None,
+                    "effective_price": safe_num(item.get(c_effective_price)) if has_real_text(item.get(c_effective_price)) else None,
                     "qty": qty,
                     "price": safe_num(item.get(c_price, 0)),
                     "is_gift": is_shopee_gift_row(item.get(c_effective_price), item.get(c_price, 0)),
@@ -597,6 +696,52 @@ def load_to_db(order_rows: List[dict], settlement_rows: List[dict], ads_rows: Li
                 continue
             valid_orders.append(r)
 
+        # Fail-closed COGS gate BEFORE any shopee.* write. The audit rows and the
+        # failed batch are committed on their own (no shopee.* rows exist yet), so
+        # the evidence survives the abort instead of being rolled back.
+        cogs_blockers = find_shopee_item_cogs_blockers(valid_orders, costs)
+        if cogs_blockers:
+            for b in cogs_blockers[:200]:
+                log_import_error(
+                    cur, batch_id, "SHOPEE", "shopee.order_items",
+                    b.get("source_file"), b.get("line_no"), b["reason"],
+                    (
+                        f"{b['reason']}: order={b['external_order_id']}, sku='{b['seller_sku']}', "
+                        f"product='{b['product_name']}', variation='{b['variation_name']}', "
+                        f"qty={b['quantity']}, effective_price={b['effective_price']}, missing={b['missing_parts']}"
+                    ),
+                    json_safe(b),
+                )
+            counts: Dict[str, int] = {}
+            for b in cogs_blockers:
+                counts[b["reason"]] = counts.get(b["reason"], 0) + 1
+            examples = "; ".join(
+                f"{e['reason']} order={e['external_order_id']} sku='{e['seller_sku']}' variation='{e['variation_name']}' missing={e['missing_parts']}"
+                for e in cogs_blockers[:5]
+            )
+            message = (
+                f"Shopee ETL BLOCKED: {len(cogs_blockers)} dòng item đang bán không có giá vốn hợp lệ {counts}. "
+                f"Ví dụ: {examples}. Sửa 'SKU phân loại hàng' trên Seller Centre / bổ sung dim.product_costs rồi chạy lại. "
+                "Không ghi unit_cogs=0."
+            )
+            rows_error += len(cogs_blockers)
+            finish_batch(cur, batch_id, "failed", rows_read=len(order_rows), rows_loaded=0, rows_error=rows_error, error_message=message[:2000])
+            conn.commit()
+            raise ShopeeItemCogsBlockedError(message, cogs_blockers)
+
+        gift_blank_sku = shopee_gift_blank_sku_items(valid_orders)
+        for g in gift_blank_sku[:200]:
+            # Audit only: free gift (Giá ưu đãi <= 0) with blank SKU loads with
+            # gift unit_cogs=0 under the gift contract; not counted as an error.
+            log_import_error(
+                cur, batch_id, "SHOPEE", "shopee.order_items", g.get("source_file"), g.get("line_no"),
+                GIFT_ITEM_BLANK_SELLER_SKU,
+                f"Gift item without seller SKU: order={g['external_order_id']}, product='{g['product_name']}', variation='{g['variation_name']}', qty={g['quantity']}",
+                json_safe(g),
+            )
+        if gift_blank_sku:
+            print(f"⚠️ Shopee: {len(gift_blank_sku)} dòng quà tặng không có SKU (gift unit_cogs=0, đã ghi audit {GIFT_ITEM_BLANK_SELLER_SKU}).")
+
         if valid_orders:
             db_rows = [
                 (
@@ -648,50 +793,6 @@ def load_to_db(order_rows: List[dict], settlement_rows: List[dict], ads_rows: Li
             if mapping:
                 cur.execute("DELETE FROM shopee.order_items WHERE order_id = ANY(%s)", (list(mapping.values()),))
 
-            missing_cogs_rows = []
-            for r in valid_orders:
-                if bool(r.get("is_cancelled", False)):
-                    continue
-                for line_no, item in enumerate(r["items"], start=1):
-                    sku = item.get("sku", "")
-                    if not sku:
-                        continue
-                    missing_parts = missing_shopee_combo_cogs_parts(sku, costs)
-                    if missing_parts:
-                        missing_cogs_rows.append({
-                            "external_order_id": r["ext_id"],
-                            "shop_label": r["shop_label"],
-                            "line_no": line_no,
-                            "seller_sku": sku,
-                            "sku_parts": split_shopee_combo_sku(sku),
-                            "missing_parts": missing_parts,
-                            "source_file": r.get("source_file"),
-                            "raw": item.get("raw", {}),
-                        })
-
-            if missing_cogs_rows:
-                for err in missing_cogs_rows[:200]:
-                    rows_error += 1
-                    log_import_error(
-                        cur, batch_id, "SHOPEE", "shopee.order_items",
-                        err.get("source_file"), err.get("line_no"),
-                        "MISSING_COMBO_SKU_COGS",
-                        (
-                            "Thiếu giá vốn cho mã Shopee hoặc mã con trong SKU ghép. "
-                            f"order={err['external_order_id']}, sku={err['seller_sku']}, "
-                            f"missing={err['missing_parts']}"
-                        ),
-                        json_safe(err),
-                    )
-                examples = "; ".join(
-                    f"order={e['external_order_id']} sku={e['seller_sku']} missing={e['missing_parts']}"
-                    for e in missing_cogs_rows[:5]
-                )
-                raise ValueError(
-                    f"Shopee thiếu giá vốn cho {len(missing_cogs_rows)} dòng item. "
-                    f"Ví dụ: {examples}. Hãy bổ sung các mã thiếu vào dim.product_costs rồi chạy lại."
-                )
-
             item_values = []
             for r in valid_orders:
                 order_id = mapping.get((r["ext_id"], r["shop_label"]))
@@ -706,7 +807,7 @@ def load_to_db(order_rows: List[dict], settlement_rows: List[dict], ads_rows: Li
                     # but force unit_cogs to 0 so every downstream SQL using
                     # SUM(quantity * unit_cogs) matches the Excel rule:
                     #     IF(order_status = "đã hủy", 0, unit_cost) * quantity
-                    unit_cogs = 0.0 if bool(r.get("is_cancelled", False)) else lookup_shopee_combo_unit_cogs_strict(sku, costs)
+                    unit_cogs = resolve_shopee_item_unit_cogs(r, item, costs)
 
                     item_values.append((
                         order_id, line_no, item.get("name", ""), sku or None, None,
