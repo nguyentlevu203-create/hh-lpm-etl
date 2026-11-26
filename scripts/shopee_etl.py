@@ -43,8 +43,13 @@ from etl_common import (
     safe_num,
     safe_text,
 )
+from shopee_gift_classifier_v4_7_9 import (
+    EFFECTIVE_PRICE_HEADER,
+    classify_shopee_item,
+    find_header as find_nfc_header,
+)
 
-SHOPEE_ETL_VERSION = "v4.50_exact_cancel_gross_all_status"
+SHOPEE_ETL_VERSION = "v4.51_price_evidence_gift_classifier_v4_7_9"
 
 BASE_IN = Path(os.getenv("SHOPEE_BASE_IN", "data/Shopee"))
 BASE_OUT = Path(os.getenv("SHOPEE_BASE_OUT", "processed/Shopee"))
@@ -190,26 +195,20 @@ def clean_shopee_order_id(value: object, max_len: int = 255) -> str:
     return text[:max_len]
 
 
-def is_shopee_gift_row(product_name: object, price: object) -> bool:
-    """Return True for Shopee gift/accessory giveaway rows.
+def is_shopee_gift_row(effective_price: object, original_price: object) -> bool:
+    """Return True only for Shopee free-gift rows (v4.7.9 price-evidence rule).
 
     Production rule for Gross Sales:
     - Gross Sales in shopee.orders must be calculated only from main products.
-    - Gift rows are excluded even if they appear in the same order export.
-    - A row is considered gift when price <= 0 or the product name clearly says
-      quà tặng/gift/bông tắm/túi/lược/kệ/găng tay.
+    - A row is a free gift when its effective selling price "Giá ưu đãi" <= 0
+      (fallback when the cell is blank: "Giá gốc" <= 0).
+    - Product-name keywords (quà tặng/gift/bông tắm/túi/hộp...) are NOT used:
+      paid gift sets such as BOX QUÀ TẶNG have a positive "Giá ưu đãi" and are
+      sold merchandise. See shopee_gift_classifier_v4_7_9.py for the raw evidence.
     """
-    name = safe_text(product_name, 500).lower()
-    price_num = safe_num(price)
-    gift_keywords = (
-        "quà tặng", "qua tang", "gift",
-        "bông tắm", "bong tam",
-        "túi", "tui",
-        "lược", "luoc",
-        "kệ", "ke trung bay",
-        "găng tay", "gang tay",
-    )
-    return price_num <= 0 or any(k in name for k in gift_keywords)
+    effective = None if not has_real_text(effective_price) else safe_num(effective_price)
+    original = None if not has_real_text(original_price) else safe_num(original_price)
+    return bool(classify_shopee_item(effective, original)["is_gift"])
 
 
 def find_optional_exact_header(columns: Iterable[object], required_name: str) -> Optional[object]:
@@ -382,12 +381,20 @@ def process_order_files(aff_map: Dict[str, float], pay_map: Dict[str, float]) ->
         c_platform_subsidy = find_exact_header(df.columns, "Được Shopee trợ giá")
         c_total_subsidy = find_exact_header(df.columns, "Tổng số tiền được người bán trợ giá")
         c_name = find_col(df.columns, ["tên sản phẩm", "ten san pham", "product name"]) or "Tên sản phẩm"
+        # v4.7.9 gift classifier input: exact effective selling price header
+        # (arrives NFD in SHOPMALL exports, hence the NFC header match).
+        c_effective_price = find_nfc_header(df.columns, EFFECTIVE_PRICE_HEADER)
+        if c_effective_price is None:
+            raise ValueError(
+                f"Thiếu cột bắt buộc '{EFFECTIVE_PRICE_HEADER}' trong file Shopee orders {path.name}. "
+                "Không thể phân loại hàng tặng (v4.7.9) nếu thiếu giá bán thực tế."
+            )
         c_package_code = find_optional_exact_header(df.columns, "Mã Kiện Hàng")
 
         require_columns(df, [
             c_id, c_st, c_dt, c_sku, c_fix, c_svc, c_pay, c_paid,
             c_voucher, c_price, c_qty, c_subsidy, c_platform_subsidy,
-            c_total_subsidy, c_name,
+            c_total_subsidy, c_name, c_effective_price,
         ])
         df["is_cancelled_row"] = df[c_st].map(is_shopee_cancelled_status_v46)
         if c_package_code is not None:
@@ -404,7 +411,7 @@ def process_order_files(aff_map: Dict[str, float], pay_map: Dict[str, float]) ->
             has_package_code = bool(group["__has_package_code_row"].any())
             price_series = money_series(group[c_price])
             qty_series = money_series(group[c_qty])
-            main_product_mask = ~group.apply(lambda row: is_shopee_gift_row(row.get(c_name, ""), row.get(c_price, 0)), axis=1)
+            main_product_mask = ~group.apply(lambda row: is_shopee_gift_row(row.get(c_effective_price), row.get(c_price, 0)), axis=1)
 
             # IMPORTANT - minimal patch policy:
             # Keep the OLD Shopee PnL calculation unchanged.
@@ -483,7 +490,7 @@ def process_order_files(aff_map: Dict[str, float], pay_map: Dict[str, float]) ->
                     "sku_parts": split_shopee_combo_sku(seller_sku_exact),
                     "qty": qty,
                     "price": safe_num(item.get(c_price, 0)),
-                    "is_gift": is_shopee_gift_row(item.get(c_name, ""), item.get(c_price, 0)),
+                    "is_gift": is_shopee_gift_row(item.get(c_effective_price), item.get(c_price, 0)),
                     "raw": row_to_json(item),
                 })
 

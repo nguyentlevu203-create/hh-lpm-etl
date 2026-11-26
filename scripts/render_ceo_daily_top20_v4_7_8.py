@@ -27,6 +27,8 @@ from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape
 
 PACKAGE_VERSION_REQUIRED = "v4.7.8"
+# v4.7.9 (Shopee gift hotfix) inherits the top20_source_v4_7_8 contract unchanged.
+PACKAGE_VERSIONS_ACCEPTED = (PACKAGE_VERSION_REQUIRED, "v4.7.9")
 CONTRACT_KEY = "top20_source_v4_7_8"
 TOP20_TITLE_MARKER = "TOP 20 SKU BÁN CHẠY"
 NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -226,8 +228,8 @@ def patch_sheet(xml: str, rows: List[Mapping[str, Any]], columns: List[Mapping[s
 
 def render(package: Mapping[str, Any], template: Path, out: Path) -> Dict[str, int]:
     meta = package.get("metadata") or {}
-    if meta.get("package_version") != PACKAGE_VERSION_REQUIRED:
-        raise RenderError(f"package_version={meta.get('package_version')}; this renderer requires {PACKAGE_VERSION_REQUIRED}")
+    if meta.get("package_version") not in PACKAGE_VERSIONS_ACCEPTED:
+        raise RenderError(f"package_version={meta.get('package_version')}; this renderer requires one of {PACKAGE_VERSIONS_ACCEPTED}")
     contract = ((package.get("excel_render_contract") or {}).get(CONTRACT_KEY)) or {}
     if not contract.get("sheets") or not contract.get("columns"):
         raise RenderError(f"package has no excel_render_contract.{CONTRACT_KEY}")
