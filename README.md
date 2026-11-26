@@ -67,10 +67,10 @@ real DB rows).
 - **`docs/CEO_DAILY_PNL_V4_7_*_CONTRACT.md`** — one contract doc per CEO Daily P&L release step.
 - **`docs/CEO_DAILY_GMAIL_INDIVIDUAL_SENDER.md`** — the per-recipient CEO Daily Excel email sender bundle
   (recipient CSV format, dry-run/validate steps, anti-duplicate logic).
-- **`README_v4_7_4.md`**, **`README_HF2.txt`**, **`BUNDLE_MANIFEST.json`**, **`SHA256SUMS_v4_7_4.txt`** —
-  kept at repo root (not under `docs/`) because their paths are pinned inside `BUNDLE_MANIFEST.json`'s file
-  list and `SHA256SUMS_v4_7_4.txt`'s checksums; the v4.7.4 release install/apply steps and integrity
-  record.
+- **`docs/archive/v4_7_4_bundle/`** — historical v4.7.4/v4.7.5 bundle records (`README_v4_7_4.md`,
+  `README_HF2.txt`, `README_APPLY_V4_7_5.txt`, `BUNDLE_MANIFEST.json`, `SHA256SUMS_v4_7_4.txt`, QA outputs).
+  Archived 2026-10-30; the file paths/checksums inside them refer to the original repo-root layout and to
+  files since deleted, so they are reference only.
 
 ## Known gaps
 

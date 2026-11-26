@@ -6,9 +6,25 @@ Dates are approximate (file/commit dates), not announced release dates. This fil
 implementation line — see `docs/CEO_DAILY_PNL_V4_7_*_CONTRACT.md` for the authoritative per-release
 contract and `CLAUDE.md` for current business rules.
 
+## Repo cleanup 2026-10-30
+
+Removed dead code with zero callers in any `*.py`/`*.ps1`/`*.sql` (all restorable from git history):
+- One-shot patchers already merged or superseded: `tools/apply_marketplace_exact_cancel_patch_v4_5.py`,
+  `tools/apply_shopee_gross_all_status_patch_v4_1.py`, `patches/mt_gt_etl_unicode_filename.patch`,
+  `scripts/apply_shopee_gift_patch_v4_7_4.py` + `scripts/shopee_gift_classifier_v4_7_4.py` (never applied;
+  superseded by `shopee_gift_classifier_v4_7_9.py`, which `shopee_etl.py` imports directly).
+- v4.7.4/v4.7.5-only entry points: `install_ceo_daily_pnl_v4_7_4.ps1`, `run_daily_pnl_v4_7_4.ps1`,
+  `run_daily_pnl_v4_7_5.ps1`, `tools/check_ceo_daily_pnl_v4_7_repo.py`.
+- Validators outside every importlib chain: `validate_ceo_daily_pnl_package_v4_7_3.py`, `_v4_7_4.py`, `_v4_7_5.py`.
+- Moved v4.7.4 bundle records (`BUNDLE_MANIFEST.json`, `SHA256SUMS_v4_7_4.txt`, `README_v4_7_4.md`,
+  `README_APPLY_V4_7_5.txt`, `README_HF2.txt`, `qa/*`) to `docs/archive/v4_7_4_bundle/`.
+Kept: every builder v4_5…v4_7_9, validators v4_6…v4_7_2 and v4_7_6…v4_7_9, runners v4_7_6…v4_7_9
+(v4_7_6 is the documented v4.7.7 rollback). Verified: `python -m unittest discover -s tests` (46 OK) and
+`--self-test` of builder+validator v4_7_6/7/8/9 all PASS.
+
 ## v4.7.4 — Product Mapping + Gift + Inventory Push (current)
 
-Source: `README_v4_7_4.md` (kept at repo root — its path is pinned inside `BUNDLE_MANIFEST.json`).
+Source: `docs/archive/v4_7_4_bundle/README_v4_7_4.md` (archived 2026-10-30, see "Repo cleanup 2026-10-30" below).
 
 - Adds product mapping (short-SKU/EAN alias identity) via `config/product_sku_alias_master_v4_7_4.csv`
   (102 approved pairs) and `config/product_sku_alias_review_v4_7_4.csv` (16 non-standard rows kept out of

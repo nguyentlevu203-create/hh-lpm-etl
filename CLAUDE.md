@@ -56,12 +56,13 @@ in `api/routers/ceo.py`, never inside a channel ETL script.
   layer, which itself is additive on the validated v4.6.1 financial/status contract (unchanged waterfall,
   no EBITDA) — see "Current vs legacy" below for the full chain. Sent individually per recipient via
   `scripts/send_ceo_daily_excel_individual.py` (see `config/ceo_daily_email_recipients.csv`).
-  ⚠️ **v4.7.4 gift-classification prerequisite not yet applied**: `scripts/apply_shopee_gift_patch_v4_7_4.py`
-  has not been run against `scripts/shopee_etl.py` (confirmed by `docs/PRODUCTION_CLEANUP_INVENTORY.md` —
-  the patch's precondition text is absent from both HEAD and the working tree, and
-  `scripts/shopee_gift_classifier_v4_7_4.py` is not imported anywhere). Until that patch is applied,
-  v4.7.4's Shopee gift fields will not reflect real gift classification. Do not treat the patcher as
-  "already applied, safe legacy."
+  **v4.7.9 candidate** (Shopee gift classification / row-level revenue bridge hotfix on v4.7.8):
+  `scripts/build_ceo_daily_pnl_package_v4_7_9.py` + `validate_ceo_daily_pnl_package_v4_7_9.py`,
+  `run_daily_pnl_v4_7_9.ps1`, contract `docs/CEO_DAILY_PNL_V4_7_9_CONTRACT.md`. Not production until the
+  DB-snapshot regression vs v4.7.8 in that contract passes. `scripts/shopee_etl.py` now imports
+  `scripts/shopee_gift_classifier_v4_7_9.py` directly; the never-applied v4.7.4 patcher
+  (`apply_shopee_gift_patch_v4_7_4.py` + `shopee_gift_classifier_v4_7_4.py`, keyword rule) was superseded
+  and deleted in the 2026-10-30 cleanup — restorable from git history only for forensics, never re-apply.
 - **FastAPI entry point:** `main.py` → `api/main.py` (uvicorn, `0.0.0.0:8000`).
 
 Neither the CEO Control Tower package/report nor the weekly/monthly package/report is wired into
@@ -90,10 +91,13 @@ were both deleted during the 2026-08-19 repo cleanup.)
 earlier `v4_0`/`v4_1` are confirmed dead per `docs/PRODUCTION_CLEANUP_INVENTORY.md` — not loaded by
 anything current) → `v4_6` → `v4_6_1` (financial/status contract baseline, still the authoritative source
 the v4.7.x layer rebuilds prior periods from) → `v4_7` → `v4_7_1` → `v4_7_2` → `v4_7_3` (HF1) →
-`v4_7_4` → `v4_7_5` → `v4_7_6` → **`v4_7_7` = CURRENT** (`run_daily_pnl_v4_7_7.ps1`;
-`BUNDLE_MANIFEST.json` still only describes the v4.7.4 overlay bundle). The builder/validator
+`v4_7_4` → `v4_7_5` → `v4_7_6` → **`v4_7_7` = CURRENT** (`run_daily_pnl_v4_7_7.ps1`; the old v4.7.4
+bundle manifest/checksums/READMEs now live in `docs/archive/v4_7_4_bundle/`). The builder/validator
 chain is an `importlib`-loaded cascade — `v4_7_7` loads `v4_7_6` ... loads `v4_7_3` loads `v4_7_2` ... down to `v4_5`
-(builder) / `v4_6` (validator, no earlier link) — every intermediate file is load-bearing; do not delete
+(builder) / `v4_6` (validator, no earlier link) — every intermediate *builder* is load-bearing; the
+validator chain is v4_7_9 → v4_7_8 → v4_7_7 → v4_7_6 → v4_7 → v4_6_1 → v4_6 plus v4_7_2 → v4_7_1 (loaded by
+builder v4_7_3). Validators v4_7_3/v4_7_4/v4_7_5 and runners `run_daily_pnl_v4_7_4/5.ps1` were outside every
+chain and deleted 2026-10-30. Do not delete
 any link without first flattening the chain (see `docs/PRODUCTION_CLEANUP_INVENTORY.md`'s high-risk-phase
 notes). Each `v4_7*` step is purely additive on top of v4.6.1's P&L waterfall — see
 `docs/CEO_DAILY_PNL_V4_7_4_CONTRACT.md` and the sibling `docs/CEO_DAILY_PNL_V4_7_*_CONTRACT.md` files for
@@ -101,8 +105,9 @@ what each step added. Do not skip straight to editing v4.6/v4.6.1 business logic
 the same concept was layered again in v4.7.x/v4.7.4.
 
 ⚠️ `scripts/shopee_etl.py`, `nhanh_etl.py`, `tiktok_etl.py` currently have **uncommitted working-tree
-changes** (exact-cancel/gross-all-status logic from `tools/apply_marketplace_exact_cancel_patch_v4_5.py` /
-`tools/apply_shopee_gross_all_status_patch_v4_1.py`) not yet in the `origin/main` HEAD blob. A fresh clone
+changes** (exact-cancel/gross-all-status logic originally applied by the one-shot patchers
+`tools/apply_marketplace_exact_cancel_patch_v4_5.py` / `tools/apply_shopee_gross_all_status_patch_v4_1.py`,
+deleted 2026-10-30, still in git history) not yet in the `origin/main` HEAD blob. A fresh clone
 today would run the *older* committed behavior, not what's on this machine. Resolve (commit the
 working-tree state, after review) before relying on "fresh clone = current production."
 
@@ -125,8 +130,11 @@ Reference only — read the cited lines before touching related logic, do not "s
 - **Nhanh shipping**: `Phí vận chuyển − Phí ship báo khách + 25,000 VND` if status is exactly `"Đã hoàn"`
   — `scripts/nhanh_etl.py:234-240`, mirrored in
   `sql/migrations/hh_control_tower_db_upgrade_v2_12_nhanh_shipping_bo_return_rules.sql:11-14`.
-- **Shopee gift exclusion**: gift/giveaway rows (price ≤ 0 or keyword match) are excluded from
-  `gross_sales` but kept in the legacy `seller_revenue`/`est_payout` calculation — `scripts/shopee_etl.py:171-190,378-393`.
+- **Shopee gift exclusion** (v4.51 / v4.7.9): a row is a free gift only when its effective selling price
+  `"Giá ưu đãi"` ≤ 0 (fallback `"Giá gốc"` ≤ 0 only when that cell is blank) — product-name keywords are no longer
+  used, because paid gift sets ("BOX QUÀ TẶNG …") were misclassified. Gift rows are excluded from `gross_sales`
+  but kept in the legacy `seller_revenue`/`est_payout` calculation — `scripts/shopee_etl.py::is_shopee_gift_row`,
+  rule + raw evidence in `scripts/shopee_gift_classifier_v4_7_9.py`, contract `docs/CEO_DAILY_PNL_V4_7_9_CONTRACT.md`.
 - **Shopee combo COGS**: `A+B+C` SKUs sum per-component COGS; any missing component **aborts the whole
   load** rather than defaulting to 0 — `scripts/shopee_etl.py:90-107,585-627`.
 - **TikTok fee logic**: platform fee rate depends on brand AND an exact date cutoff (2026-05-08) —
