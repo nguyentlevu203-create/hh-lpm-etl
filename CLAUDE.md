@@ -104,12 +104,12 @@ notes). Each `v4_7*` step is purely additive on top of v4.6.1's P&L waterfall �
 what each step added. Do not skip straight to editing v4.6/v4.6.1 business logic without checking whether
 the same concept was layered again in v4.7.x/v4.7.4.
 
-⚠️ `scripts/shopee_etl.py`, `nhanh_etl.py`, `tiktok_etl.py` currently have **uncommitted working-tree
-changes** (exact-cancel/gross-all-status logic originally applied by the one-shot patchers
-`tools/apply_marketplace_exact_cancel_patch_v4_5.py` / `tools/apply_shopee_gross_all_status_patch_v4_1.py`,
-deleted 2026-10-30, still in git history) not yet in the `origin/main` HEAD blob. A fresh clone
-today would run the *older* committed behavior, not what's on this machine. Resolve (commit the
-working-tree state, after review) before relying on "fresh clone = current production."
+`scripts/shopee_etl.py`, `nhanh_etl.py`, `tiktok_etl.py`: the exact-cancel/gross-all-status logic
+(originally applied by the one-shot patchers `tools/apply_marketplace_exact_cancel_patch_v4_5.py` /
+`tools/apply_shopee_gross_all_status_patch_v4_1.py`, deleted 2026-10-30, still in git history) is
+committed and pushed to `origin/main` as of 2026-11-26, together with the Shopee v4.51 gift classifier
+and fail-closed COGS gate. A fresh clone now runs the same ETL code as the production machine — still
+check `git status` before assuming that holds on any given day.
 
 > **Do not edit dead/legacy files listed above unless the user explicitly asks to work on legacy code.**
 > Default to the CURRENT files listed above.
