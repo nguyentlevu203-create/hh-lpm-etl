@@ -53,3 +53,6 @@ Thumbs.db
 *.log
 *.tmp
 ~$*.xlsx
+
+# Owner sample/reference workbooks (contain P&L data) - local only
+data/input/

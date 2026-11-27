@@ -62,7 +62,15 @@ in `api/routers/ceo.py`, never inside a channel ETL script.
   on the validated v4.6.1 financial/status contract (unchanged waterfall, no EBITDA) — see "Current vs
   legacy" below for the full chain. Sent individually per recipient via
   `scripts/send_ceo_daily_excel_individual.py` (see `config/ceo_daily_email_recipients.csv`).
-  `run_daily_pnl_v4_7_6/7/8.ps1` are kept for rollback only. `scripts/shopee_etl.py` now imports
+  `run_daily_pnl_v4_7_6/7/8.ps1` are kept for rollback only.
+  **CEO Daily workbook (added 2026-11-27):** `scripts/render_ceo_daily_workbook_v4_7_9.py` renders the
+  7-sheet `outbox/reports/Báo cáo ngày DD-MM-YYYY.xlsx` (layout of the owner's sample
+  `data/input/Báo cáo ngày 25-11-2026.xlsx`) from the v4.7.9 package — presentation only, plus the Shopee
+  campaign allocation below; refuses to overwrite an existing (possibly already e-mailed) workbook unless
+  `--overwrite`, which moves the old file to `outbox/reports/_superseded/`. Daily runner:
+  `run_ceo_daily_report.ps1 -ReportDate D [-RunEtl]` (package → workbook → validator `--xlsx`, no e-mail),
+  then after owner review `-EmailOnly -DryRun` / `-EmailOnly -Send`. Tests:
+  `tests/test_render_ceo_daily_workbook.py`. `scripts/shopee_etl.py` now imports
   `scripts/shopee_gift_classifier_v4_7_9.py` directly; the never-applied v4.7.4 patcher
   (`apply_shopee_gift_patch_v4_7_4.py` + `shopee_gift_classifier_v4_7_4.py`, keyword rule) was superseded
   and deleted in the 2026-10-30 cleanup — restorable from git history only for forensics, never re-apply.
@@ -175,6 +183,12 @@ Reference only — read the cited lines before touching related logic, do not "s
   `import_costs.py` from `Giá nhập 25.06.2026.xlsx`.
 - **Booking policy v6** (staff email rule): MT/GT/DIGITAL/SHOPEE booking is always 0; TikTok booking uses
   only `tiktok.orders_pnl.booking_fee` — documented in `scripts/send_staff_scorecard_emails.py:1-16`.
+- **Shopee campaign allocation (CEO Daily workbook only)**: owner-approved management allocation, monthly
+  amount in `config/shopee_campaign_allocation.csv` (58,287,600 VND from 2026-11; owner announces changes →
+  add a new `effective_from_month` row), spread evenly over the days of each month and subtracted from Shopee
+  CM2 and company/Ecom CM2 for dates in months ≥ the first effective month (prior-month comparison columns
+  before that month are not reduced). Not part of the v4.7.9 package, the ETL, or `profit` —
+  `scripts/render_ceo_daily_workbook_v4_7_9.py::Campaign`.
 - **Generic profit formula**: `profit = net_revenue − cogs − shipping/return_fee − platform_fees −
   backoffice_fee − packaging_cost − ads_cost` (plus `− live_cost − booking_fee` for TikTok). Same shape
   reimplemented independently in `api/routers/{nhanh,shopee,tiktok}.py` and in
@@ -209,6 +223,22 @@ Reference only — read the cited lines before touching related logic, do not "s
 - **C. Weekly/monthly CEO Growth package** — built by `scripts/build_ceo_growth_package_v3_3_week_month.py`
   into `outbox/packages/ceo_growth_package_v3_3_week_month_*`, emailed by
   `scripts/send_ceo_growth_week_month_excel_report.py`. Not part of `run_daily_all.ps1`.
+- **D. CEO Daily report workbook + e-mail (owner workflow since 2026-11-27, first sent for 26/11/2026)** —
+  1. Owner drops the raw channel exports into the usual `data/<channel>/...` folders (plus
+     `data/inventory/daily/<date>/`) and asks for the report of day X.
+  2. `run_ceo_daily_report.ps1 -ReportDate X -RunEtl` → 4 channel ETLs (no staff e-mail) → v4.7.9 package
+     (`run_daily_pnl_v4_7_9.ps1`) → `scripts/render_ceo_daily_workbook_v4_7_9.py` →
+     `outbox/reports/Báo cáo ngày DD-MM-YYYY.xlsx` → validator `--xlsx`. No e-mail. Report the headline
+     KPIs, data-quality warnings and any MTD restatement of earlier days (e.g. an MT/GT ledger reload) to the
+     owner.
+  3. Only after the owner says to send: `run_ceo_daily_report.ps1 -ReportDate X -EmailOnly -Send` (or
+     `-DryRun` first). `-EmailOnly` re-validates and sends the reviewed file as-is (never re-renders);
+     recipients come from `config/ceo_daily_email_recipients.csv`; the sender's preflight (ETL/package/
+     workbook gates) and duplicate guard (`outbox/email_logs/ceo_daily_individual.jsonl`) still apply.
+  A workbook already in `outbox/reports/` may already have been e-mailed: never overwrite it silently (the
+  renderer/runner refuse; `-Force` moves the old file to `outbox/reports/_superseded/`). The layout reference
+  `data/input/Báo cáo ngày 25-11-2026.xlsx` is a local, untracked owner sample (contains P&L data) — do not
+  commit it.
 
 ## Known architectural risks
 
@@ -258,6 +288,12 @@ Reference only — read the cited lines before touching related logic, do not "s
   not hardcode secrets as a "temporary" measure.
 - Never commit a `.env` file or any file containing credentials. (`.env`/`.env.*` are gitignored;
   `.env.example` is the only tracked template, with no real values.)
+- On the production machine the secrets are Windows **User-scope environment variables** (not files):
+  `ETL_DB_PASSWORD`, and since 2026-11-27 the CEO Daily Gmail sender's `GMAIL_SMTP_USER`,
+  `GMAIL_SMTP_APP_PASSWORD`, `GMAIL_FROM_NAME`. A shell opened before a variable was set must copy it from
+  User scope into the process. Check presence only (`[bool][Environment]::GetEnvironmentVariable(...)`) —
+  never print values. The Gmail App Password was shared in a chat session on 2026-11-27; rotating it is
+  recommended. `SMTP_USER`/`SMTP_PASSWORD` (staff scorecard in `run_daily_all.ps1`) are not stored there.
 - Never expose production DB credentials in logs, error messages, commit messages, or chat output.
 - Never send emails (real or dry-run) unless the user explicitly instructs it for that turn.
 - Never connect to or mutate the production database while doing analysis/audit work — read schema/data
