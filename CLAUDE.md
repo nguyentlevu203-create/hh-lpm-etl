@@ -47,19 +47,22 @@ in `api/routers/ceo.py`, never inside a channel ETL script.
 - **Weekly/monthly CEO Growth package builder (current):**
   `scripts/build_ceo_growth_package_v3_3_week_month.py`, emailed via
   `scripts/send_ceo_growth_week_month_excel_report.py`.
-- **CEO Daily P&L package builder (current = v4.7.7):** `scripts/build_ceo_daily_pnl_package_v4_7_7.py`,
-  validated by `scripts/validate_ceo_daily_pnl_package_v4_7_7.py`, run via `run_daily_pnl_v4_7_7.ps1`,
-  contract documented in `docs/CEO_DAILY_PNL_V4_7_7_CONTRACT.md` (approved Nhanh label aliases; Parent
-  NHANH = financial ACTUAL = mapped leaf + `_UNALLOCATED`, with reconciliation gates). Layered on v4.7.6
-  (SKU/gift/bundle mapping) → v4.7.5 (GT/NV001 split) → v4.7.4, which adds product mapping (short-SKU/EAN
-  alias identity), Shopee gift classification, and inventory push visibility on top of the v4.7.3 (HF1)
-  layer, which itself is additive on the validated v4.6.1 financial/status contract (unchanged waterfall,
-  no EBITDA) — see "Current vs legacy" below for the full chain. Sent individually per recipient via
+- **CEO Daily P&L package builder (current = v4.7.9, production confirmed by owner 2026-11-27):**
+  `scripts/build_ceo_daily_pnl_package_v4_7_9.py`, validated by
+  `scripts/validate_ceo_daily_pnl_package_v4_7_9.py`, run via `run_daily_pnl_v4_7_9.ps1` (which also uses
+  the renderer `scripts/render_ceo_daily_top20_v4_7_8.py`), contract `docs/CEO_DAILY_PNL_V4_7_9_CONTRACT.md`
+  (Shopee gift classification by price evidence / row-level revenue bridge hotfix). Evidence:
+  `outbox/packages/ceo_daily_pnl_package_v4_7_9_*` are the daily packages produced, and
+  `scripts/send_ceo_daily_excel_individual.py` / `run_send_ceo_daily_individual.ps1` require the canonical
+  `ceo_daily_pnl_package_v4_7_9_<DATE>.json`. Layered on v4.7.8 (Top20 inventory parity) → v4.7.7
+  (approved Nhanh label aliases; Parent NHANH = financial ACTUAL = mapped leaf + `_UNALLOCATED`, with
+  reconciliation gates; `docs/CEO_DAILY_PNL_V4_7_7_CONTRACT.md`) → v4.7.6 (SKU/gift/bundle mapping) →
+  v4.7.5 (GT/NV001 split) → v4.7.4, which adds product mapping (short-SKU/EAN alias identity), Shopee gift
+  classification, and inventory push visibility on top of the v4.7.3 (HF1) layer, which itself is additive
+  on the validated v4.6.1 financial/status contract (unchanged waterfall, no EBITDA) — see "Current vs
+  legacy" below for the full chain. Sent individually per recipient via
   `scripts/send_ceo_daily_excel_individual.py` (see `config/ceo_daily_email_recipients.csv`).
-  **v4.7.9 candidate** (Shopee gift classification / row-level revenue bridge hotfix on v4.7.8):
-  `scripts/build_ceo_daily_pnl_package_v4_7_9.py` + `validate_ceo_daily_pnl_package_v4_7_9.py`,
-  `run_daily_pnl_v4_7_9.ps1`, contract `docs/CEO_DAILY_PNL_V4_7_9_CONTRACT.md`. Not production until the
-  DB-snapshot regression vs v4.7.8 in that contract passes. `scripts/shopee_etl.py` now imports
+  `run_daily_pnl_v4_7_6/7/8.ps1` are kept for rollback only. `scripts/shopee_etl.py` now imports
   `scripts/shopee_gift_classifier_v4_7_9.py` directly; the never-applied v4.7.4 patcher
   (`apply_shopee_gift_patch_v4_7_4.py` + `shopee_gift_classifier_v4_7_4.py`, keyword rule) was superseded
   and deleted in the 2026-10-30 cleanup — restorable from git history only for forensics, never re-apply.
@@ -91,9 +94,10 @@ were both deleted during the 2026-08-19 repo cleanup.)
 earlier `v4_0`/`v4_1` are confirmed dead per `docs/PRODUCTION_CLEANUP_INVENTORY.md` — not loaded by
 anything current) → `v4_6` → `v4_6_1` (financial/status contract baseline, still the authoritative source
 the v4.7.x layer rebuilds prior periods from) → `v4_7` → `v4_7_1` → `v4_7_2` → `v4_7_3` (HF1) →
-`v4_7_4` → `v4_7_5` → `v4_7_6` → **`v4_7_7` = CURRENT** (`run_daily_pnl_v4_7_7.ps1`; the old v4.7.4
-bundle manifest/checksums/READMEs now live in `docs/archive/v4_7_4_bundle/`). The builder/validator
-chain is an `importlib`-loaded cascade — `v4_7_7` loads `v4_7_6` ... loads `v4_7_3` loads `v4_7_2` ... down to `v4_5`
+`v4_7_4` → `v4_7_5` → `v4_7_6` → `v4_7_7` → `v4_7_8` → **`v4_7_9` = CURRENT** (`run_daily_pnl_v4_7_9.ps1`;
+the old v4.7.4 bundle manifest/checksums/READMEs now live in `docs/archive/v4_7_4_bundle/`). The
+builder/validator chain is an `importlib`-loaded cascade — `v4_7_9` loads `v4_7_8` loads `v4_7_7` loads
+`v4_7_6` ... loads `v4_7_3` loads `v4_7_2` ... down to `v4_5`
 (builder) / `v4_6` (validator, no earlier link) — every intermediate *builder* is load-bearing; the
 validator chain is v4_7_9 → v4_7_8 → v4_7_7 → v4_7_6 → v4_7 → v4_6_1 → v4_6 plus v4_7_2 → v4_7_1 (loaded by
 builder v4_7_3). Validators v4_7_3/v4_7_4/v4_7_5 and runners `run_daily_pnl_v4_7_4/5.ps1` were outside every
@@ -317,5 +321,6 @@ in that turn:
 - Cancel-like diagnostics must use whole tokens; `Đang chuyển` must never be flagged merely because it contains the substring `huy` across letters.
 - On no-sales/no-source rows used in tables/charts, applicable numeric KPIs are 0; true N/A remains null.
 - `success_orders` is a cross-channel non-cancelled compatibility field. For Nhanh literal `Thành công`, use `successful_orders_exact`. Never label Nhanh `success_orders` as literal `Đơn thành công`.
-- Use v4.6.1 builder/validator for new CEO packages; keep v4.6 only for rollback.
+- These v4.6.1 rules remain the financial/status baseline inherited by every v4.7.x layer. New CEO packages
+  are built with the CURRENT v4.7.9 builder/validator (see "Current production entry points"), not v4.6.1 directly.
 <!-- /CEO_DAILY_PNL_V4_6_1_CLEANUP_CONTRACT -->
