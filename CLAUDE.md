@@ -189,6 +189,13 @@ Reference only — read the cited lines before touching related logic, do not "s
   CM2 and company/Ecom CM2 for dates in months ≥ the first effective month (prior-month comparison columns
   before that month are not reduced). Not part of the v4.7.9 package, the ETL, or `profit` —
   `scripts/render_ceo_daily_workbook_v4_7_9.py::Campaign`.
+- **GT_PICARE split (CEO Daily, owner decision 2026-12-04)**: the Picare / Long Châu group (scope in
+  `config/gt_picare_scope.csv` — MISA "Mã công trình"/"Tên nhóm khách hàng" from `mtgt.sales_lines.raw_payload`,
+  or customer codes incl. 0316784287 TRÍ NGUYỄN and 0315127257 PICARE VIET NAM) is reported as child channel
+  `GT_PICARE`, out of displayed GT **and** out of GT_NV001 (Picare wins over the NV001 employee split). Costs =
+  GT_NV001 rule (2% logistics, 15% backoffice, no ads), no target; company total unchanged (gated). Source data
+  stays `channel_group='GT'`. Implemented in `scripts/gt_picare_split_v4_7_9.py`, called at the end of the v4.7.9
+  builder; checked by `validate_ceo_daily_pnl_package_v4_7_9.py::validate_gt_picare` and Gate F (v4.7.8 validator).
 - **Generic profit formula**: `profit = net_revenue − cogs − shipping/return_fee − platform_fees −
   backoffice_fee − packaging_cost − ads_cost` (plus `− live_cost − booking_fee` for TikTok). Same shape
   reimplemented independently in `api/routers/{nhanh,shopee,tiktok}.py` and in

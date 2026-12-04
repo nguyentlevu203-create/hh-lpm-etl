@@ -230,6 +230,39 @@ def validate_tiktok_cogs_v479(p: Mapping[str, Any], hooks: Mapping[str, Any], er
                 errors.append(f"SKU FACT PARITY TIKTOK {r.get('report_date')}: {s_:,.2f}/{g_:,.2f} != {f(r.get('sold_cogs')):,.2f}/{f(r.get('gift_cogs')):,.2f}")
 
 
+def validate_gt_picare(p: Mapping[str, Any], errors: List[str]) -> None:
+    """Owner decision 2026-12-04: Picare group = GT_PICARE child channel (independent recheck)."""
+    block = p.get("gt_picare_v4_7_9")
+    if not isinstance(block, Mapping):
+        errors.append("gt_picare_v4_7_9 block missing (Picare must be split out of GT)")
+        return
+    comp = p.get("reporting_mtd_pnl_comparison_by_channel_v4_7_5") or {}
+    if "GT_PICARE" not in comp:
+        errors.append("reporting MTD comparison must contain GT_PICARE")
+        return
+    cm = comp["GT_PICARE"].get("current_mtd") or {}
+    if abs(f(cm.get("ads_total"))) > MONEY_TOL:
+        errors.append("GT_PICARE ads_total must be zero")
+    net = f(cm.get("net_sales"))
+    for field, rate in (("logistics_order_cost", 0.02), ("backoffice_cost", 0.15)):
+        if abs(f(cm.get(field)) - rate * net) > MONEY_TOL:
+            errors.append(f"GT_PICARE {field} must be {rate:.0%} of Net Sales")
+    total = (p.get("reporting_mtd_pnl_comparison_total_v4_7_5") or {}).get("current_mtd") or {}
+    for field in ("net_sales", "cogs_total", "cm2", "profit"):
+        s = sum(f((comp.get(ch) or {}).get("current_mtd", {}).get(field)) for ch in ("GT", "GT_NV001", "GT_PICARE", "MT", "NHANH", "SHOPEE", "TIKTOK"))
+        if abs(s - f(total.get(field))) > MONEY_TOL:
+            errors.append(f"GT_PICARE split: channel sum {field} {s:,.2f} != company total {f(total.get(field)):,.2f}")
+    for name, gaps in (block.get("reconciliation") or {}).items():
+        for k, v in (gaps or {}).items():
+            if abs(f(v)) > MONEY_TOL:
+                errors.append(f"GT_PICARE reconciliation {name}.{k} gap={f(v)}")
+    days = (p.get("reporting_mtd_daily_detail_by_channel_v4_7_5") or {}).get("GT_PICARE")
+    if not isinstance(days, list):
+        errors.append("reporting_mtd_daily_detail_by_channel_v4_7_5.GT_PICARE missing")
+    elif abs(sum(f(r.get("net_sales")) for r in days) - net) > MONEY_TOL:
+        errors.append("GT_PICARE daily detail does not sum to MTD")
+
+
 def validate_package(p: Mapping[str, Any], alias_file: Path | None = None) -> Tuple[List[str], List[str]]:
     errors: List[str] = []
     warnings: List[str] = []
@@ -247,6 +280,7 @@ def validate_package(p: Mapping[str, Any], alias_file: Path | None = None) -> Tu
     errors.extend(f"[v4.7.8] {e}" for e in inh_errors)
     warnings.extend(inh_warnings)
     validate_shopee_v479(p, errors, warnings)
+    validate_gt_picare(p, errors)
     dq = p.get("data_quality") or {}
     own = [e for e in errors if not e.startswith("[v4.7.8]")]
     if own and dq.get("can_send") is True:

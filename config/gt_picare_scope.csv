@@ -1,0 +1,5 @@
+match_field,match_value,note
+project_code,Kênh GT LPM - PICARE,"MISA Mã công trình; owner 2026-12-04: Picare = kênh con riêng, không thuộc GT"
+customer_group,Kênh GT LPM - Công ty Picare phân phối độc quyền - Long Châu,MISA Tên nhóm khách hàng
+customer_code,0316784287,CÔNG TY TNHH THƯƠNG MẠI DƯỢC PHẨM TRÍ NGUYỄN (owner 2026-12-04: con của Picare)
+customer_code,0315127257,PICARE VIET NAM

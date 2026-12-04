@@ -47,6 +47,7 @@ SHEET_ORDER = ["00_Tong_quan", "01_GT", "02_MT", "03_Nhanh", "04_Shopee", "05_Ti
 CHANNELS = ["GT", "MT", "NHANH", "SHOPEE", "TIKTOK"]
 ECOM = ["NHANH", "SHOPEE", "TIKTOK"]
 NV001 = "GT_NV001"
+PICARE = "GT_PICARE"  # owner 2026-12-04: Picare group = own GT child, not displayed GT
 CAMPAIGN_CHANNEL = "SHOPEE"
 
 # ---------------------------------------------------------------- formats & styles
@@ -715,7 +716,10 @@ def channel_sheet(wb, pk: Pkg, name: str):
         n += 1
     if ch == "GT":
         r += 2
-        nv001_block(sh, pk, r, n)
+        r = nv001_block(sh, pk, r, n)
+        if pk.p.get("gt_picare_v4_7_9"):
+            r += 2
+            picare_block(sh, pk, r, n + 1)
     return sh
 
 
@@ -813,12 +817,16 @@ def top20_block(sh: Sheet, pk: Pkg, ch: str, r: int, n: int) -> int:
 
 
 def customer_block(sh: Sheet, pk: Pkg, ch: str, r: int, n: int) -> int:
-    title = "TOÀN BỘ KHÁCH HÀNG MTD — NGUỒN GT GỐC (BAO GỒM NV001)" if ch == "GT" else "TOÀN BỘ KHÁCH HÀNG PHÁT SINH TRONG THÁNG — MTD"
+    title = ("TOÀN BỘ KHÁCH HÀNG MTD — NGUỒN GT GỐC (BAO GỒM NV001, KHÔNG GỒM PICARE)" if ch == "GT"
+             else "TOÀN BỘ KHÁCH HÀNG PHÁT SINH TRONG THÁNG — MTD")
     sh.section(r, f"{n}. {title}")
     r += 1
     sh.header(r, ["Hạng", "Mã KH", "Tên khách hàng", "Số chứng từ MTD", "SL bán", "SL khuyến mại", "SL trả", "Gross Sales MTD", "Net Sales MTD",
                   "Net Sales cùng kỳ tháng trước", "Tăng trưởng", "Ngày mua đầu tiên", "Ngày mua gần nhất"], color=C_NAVY)
     rows = ((pk.p.get("mtgt_customer_mtd_all") or {}).get("by_channel") or {}).get(ch) or []
+    if ch == "GT":
+        picare_codes = {str(c) for c in (pk.p.get("gt_picare_v4_7_9") or {}).get("customer_codes_mtd") or []}
+        rows = [dict(x, rank_by_net_sales_mtd=i) for i, x in enumerate((x for x in rows if str(x.get("customer_code") or "") not in picare_codes), 1)]
     for row in rows:
         r += 1
         vals = [(int(f(row.get("rank_by_net_sales_mtd"))), INT), (row.get("customer_code"), TEXT), (row.get("customer_name"), None),
@@ -849,6 +857,46 @@ def nv001_block(sh: Sheet, pk: Pkg, r: int, n: int) -> int:
     r += 1
     sh.band(r, 1, 11, f"{g.get('display_name') or 'GT_NV001'} / {g.get('employee_name')}: MTD Net Sales {tr(cm.get('net_sales'))}, "
                       f"CM2 {tr(cm.get('cm2'))}; tách khỏi KPI GT hiển thị, vẫn tính trong tổng công ty.", "note")
+    return r
+
+
+def picare_block(sh: Sheet, pk: Pkg, r: int, n: int) -> int:
+    g = pk.p.get("gt_picare_v4_7_9")
+    sh.section(r, f"{n}. GT_PICARE — PICARE / LONG CHÂU THEO DÕI RIÊNG (KHÔNG THUỘC GT)")
+    if not g:
+        r += 1
+        sh.band(r, 1, 11, "Package không có khối gt_picare_v4_7_9.", "note")
+        return r
+    cm, cd = pk.mtd(PICARE, "cur"), pk.day(PICARE, "cur") or {}
+    r += 1
+    sh.header(r, ["Kỳ", "Đơn/chứng từ", "Gross Sales", "Net Sales", "COGS", "GM1", "Logistics 2%", "Backoffice 15%", "Ads", "CM2", "%CM2"], color="44546A")
+    for label, m in ((dmy(pk.date), cd), (pk.mtd_label, cm)):
+        r += 1
+        vals = [(label, None), (f(m.get("orders")), NUM), (f(m.get("gross_sales")), NUM), (f(m.get("net_sales")), NUM), (f(m.get("cogs_total")), NUM),
+                (f(m.get("gm1")), NUM), (f(m.get("logistics_order_cost")), NUM), (f(m.get("backoffice_cost")), NUM), (f(m.get("ads_total")), NUM),
+                (f(m.get("cm2")), NUM), (ratio(m.get("cm2"), m.get("net_sales")), PCT)]
+        for i, (v, fmt) in enumerate(vals, 1):
+            sh.put(r, i, v, "td_small", fmt, align="left" if i == 1 else None)
+    r += 1
+    sh.header(r, ["Hạng", "Mã KH", "Tên khách hàng", "Số chứng từ MTD", "SL bán", "SL khuyến mại", "SL trả", "Gross Sales MTD", "Net Sales MTD",
+                  "Net Sales cùng kỳ tháng trước", "Tăng trưởng", "Ngày mua đầu tiên", "Ngày mua gần nhất"], color=C_NAVY)
+    rows = g.get("customers_mtd") or []
+    for row in rows:
+        r += 1
+        vals = [(int(f(row.get("rank_by_net_sales_mtd"))), INT), (row.get("customer_code"), TEXT), (row.get("customer_name"), None),
+                (f(row.get("documents")), NUM), (f(row.get("qty_sale")), NUM), (f(row.get("qty_gift")), NUM), (f(row.get("qty_return")), NUM),
+                (f(row.get("gross_sales")), NUM), (f(row.get("net_sales")), NUM), (f(row.get("net_sales_prev_mtd_same_period")), NUM),
+                (row.get("net_sales_delta_pct") if row.get("comparison_available") else None, PCT),
+                (as_datetime(row.get("first_purchase_date")), DATE), (as_datetime(row.get("last_purchase_date")), DATE)]
+        for i, (v, fmt) in enumerate(vals, 1):
+            sh.put(r, i, v, "td_small", fmt, align="left" if i in (2, 3) else None)
+    if not rows:
+        r += 1
+        sh.band(r, 1, 13, "Không có khách hàng Picare phát sinh trong kỳ.", "note")
+    r += 1
+    sh.band(r, 1, 13, f"GT_PICARE: MTD Net Sales {tr(cm.get('net_sales'))}, CM2 {tr(cm.get('cm2'))} (trong đó qua NV001 {tr(g.get('current_mtd_from_nv001'))}). "
+                      "Chi phí như GT_NV001 (2% logistics + 15% backoffice, không ads), không target; tách khỏi GT và GT_NV001, vẫn tính trong tổng công ty.",
+            "note", height=24)
     return r
 
 
@@ -887,9 +935,11 @@ def overview_sheet(wb, pk: Pkg):
     ])
 
     # -- channel scorecard data (also feeds the charts)
-    day = {c: pk.day(c, "cur") for c in CHANNELS + [NV001]}
-    mtd = {c: pk.mtd(c, "cur") for c in CHANNELS + [NV001]}
-    tgt = {c: pk.target(c) for c in CHANNELS + [NV001]}
+    has_picare = bool(pk.p.get("gt_picare_v4_7_9"))  # packages built before 2026-12-04 have no GT_PICARE
+    split = [NV001] + ([PICARE] if has_picare else [])
+    day = {c: pk.day(c, "cur") for c in CHANNELS + split}
+    mtd = {c: pk.mtd(c, "cur") for c in CHANNELS + split}
+    tgt = {c: pk.target(c) for c in CHANNELS + split}
 
     sh.section(19, "2. BIỂU ĐỒ ĐIỀU HÀNH — XU HƯỚNG, TARGET, CM2 & RỦI RO")
     trend = {int(t.get("day_no") or 0): t for t in pk.p.get("monthly_total_sales_trend_current_vs_previous") or []}
@@ -942,10 +992,13 @@ def overview_sheet(wb, pk: Pkg):
     r += 1
     score_row(r, NV001 + " (tách khỏi GT)", day[NV001], mtd[NV001], tgt[NV001])
     r += 1
+    if has_picare:
+        score_row(r, PICARE + " (tách khỏi GT)", day[PICARE], mtd[PICARE], tgt[PICARE])
+        r += 1
     score_row(r, "Total toàn kênh", cur, mcur, tg, "total")
     sh.ws.conditional_formatting.add(f"I{first}:I{bar_last}", DataBarRule(start_type="num", start_value=0, end_type="num", end_value=1.2, color="5B9BD5"))
     r += 1
-    sh.band(r, 1, 15, f"{NV001} tách khỏi GT; Total toàn kênh = GT + {NV001} + MT + Ecom | NHANH parent-leaf "
+    sh.band(r, 1, 15, f"{', '.join(split)} tách khỏi GT; Total toàn kênh = GT + {' + '.join(split)} + MT + Ecom | NHANH parent-leaf "
                       f"{((pk.p.get('nhanh_reconciliation_v4_7_7') or {}).get('mtd') or {}).get('status', 'N/A')} | Campaign Shopee: ASSUMPTION quản trị | {pk.path.name}",
             "note", height=24)
 
@@ -954,11 +1007,12 @@ def overview_sheet(wb, pk: Pkg):
     sh.section(r, "4. CEO DECISION BOARD — ĐIỂM CẦN HÀNH ĐỘNG")
     conflicts = len(((pk.p.get("open_conflicts_v4_7_9") or {}).get("conflicts")) or [])
     ch_mtd = " | ".join(f"{c} {tr(mtd[c]['net_sales'])}" for c in CHANNELS)
+    split_mtd = ", ".join(f"{c} {tr(mtd[c]['net_sales'])}" for c in split)
     board = [
         ("TARGET", f"{pk.mtd_label} đạt {pct(ratio(mcur['net_sales'], target))} target; còn {pk.days_left} ngày, cần "
                    f"{tr(tg.get('required_daily_net_sales_remaining'))}/ngày để đạt {target / 1e9:,.2f} tỷ."),
         ("TĂNG TRƯỞNG", f"Net Sales MTD {tr(mcur['net_sales'])}; so cùng kỳ {pk.prev_mtd_label} {pct(growth(mcur['net_sales'], mprev['net_sales']) or 0, True)}."),
-        ("TARGET KÊNH", f"{ch_mtd} | {NV001} {tr(mtd[NV001]['net_sales'])} tách riêng."),
+        ("TARGET KÊNH", f"{ch_mtd} | {split_mtd} tách riêng."),
         ("CM2", f"CM2 sau Campaign Shopee: {tr(mcur['cm2'])} MTD; {tr(cur['cm2'])} trong ngày; Campaign phân bổ {tr(mcur['campaign_alloc'])} MTD."),
         ("ADS", f"Ads MTD {tr(mcur['ads_total'])} = {pct(ratio(mcur['ads_total'], mcur['net_sales']))} Net Sales (không cộng Campaign Shopee phân bổ)."),
         ("HỦY ĐƠN", f"Tỷ lệ hủy MTD {pct(mcur.get('cancellation_rate'))} | can_send = {str(pk.can_send).lower()} ({pk.dq_status})"

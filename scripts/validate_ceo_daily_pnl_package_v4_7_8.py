@@ -51,6 +51,8 @@ COMPANY_SUMMARY_KEY = "reporting_company_sku_inventory_summary_v4_7_5"
 GIFT_KEY = "reporting_gift_sku_mtd_by_channel_v4_7_5"
 CORRECTED_TOP20_KEY = "top_20_sku_by_channel_v4_7_4"
 SPECIAL = "GT_NV001"
+# v4.7.9 (owner 2026-12-04): Picare group is a second GT child; optional so pre-split packages still validate.
+PICARE = "GT_PICARE"
 RESOLVED_ROW_STATUSES = {"MAPPED_SINGLE", "MAPPED_IDENTITY_NO_STOCK", "MAPPED_BUNDLE_COMPONENTS", "MAPPED_NON_STOCK_IDENTITY"}
 LEGACY_COMPOSITE_STATUS = "COMPOSITE_REQUIRES_COMPONENT_ALLOCATION"
 SHEETS: Dict[str, str] = {"01_GT": "GT", "02_MT": "MT", "03_Nhanh": "NHANH", "04_Shopee": "SHOPEE", "05_TikTok": "TIKTOK"}
@@ -131,7 +133,7 @@ def validate_top20_v478(p: Mapping[str, Any], errors: List[str]) -> None:
     corrected = p.get(CORRECTED_TOP20_KEY) or {}
     master = {str(r.get("inventory_key")): r for r in (p.get("inventory_sku_master") or []) if r.get("inventory_key")}
 
-    for ch in CHANNELS + (SPECIAL,):
+    for ch in CHANNELS + (SPECIAL,) + ((PICARE,) if PICARE in top else ()):
         rows = top.get(ch)
         if not isinstance(rows, Sequence):
             errors.append(f"{TOP20_KEY} missing {ch}")
@@ -230,7 +232,7 @@ def _validate_gt_split(p: Mapping[str, Any], errors: List[str]) -> None:
     """GATE F: displayed GT Top20 = GT-ex-NV001 reporting rows."""
     summary = p.get(SUMMARY_KEY) or []
     top = p.get(TOP20_KEY) or {}
-    for ch in ("GT", SPECIAL, "MT", "NHANH", "SHOPEE", "TIKTOK"):
+    for ch in ("GT", SPECIAL, "MT", "NHANH", "SHOPEE", "TIKTOK") + ((PICARE,) if PICARE in top else ()):
         pool = sorted((r for r in summary if str(r.get("channel")) == ch and f(r.get("sold_qty_mtd")) > 0), key=_v475_rank_key)[:20]
         expected = [(r.get("sku_identity"), f(r.get("sold_qty_mtd"))) for r in pool]
         got = [(r.get("sku_identity"), f(r.get("sold_qty_mtd"))) for r in (top.get(ch) or [])]
@@ -242,11 +244,11 @@ def _validate_gt_split(p: Mapping[str, Any], errors: List[str]) -> None:
             parent[str(r.get("sku_identity"))] += f(r.get("sold_qty_mtd"))
     split = collections.defaultdict(float)
     for r in summary:
-        if str(r.get("channel")) in ("GT", SPECIAL):
+        if str(r.get("channel")) in ("GT", SPECIAL, PICARE):
             split[str(r.get("sku_identity"))] += f(r.get("sold_qty_mtd"))
     for sid in set(parent) | set(split):
         if abs(parent[sid] - split[sid]) > QTY_TOL:
-            errors.append(f"GATE F GT sold_qty_mtd for {sid}: parent {parent[sid]} != GT-ex-NV001 + NV001 {split[sid]}")
+            errors.append(f"GATE F GT sold_qty_mtd for {sid}: parent {parent[sid]} != GT-ex + NV001 + PICARE {split[sid]}")
     for r in top.get("GT") or []:
         if str(r.get("channel")) != "GT":
             errors.append(f"GATE F 01_GT Top20 row {r.get('sku')} comes from channel {r.get('channel')}")

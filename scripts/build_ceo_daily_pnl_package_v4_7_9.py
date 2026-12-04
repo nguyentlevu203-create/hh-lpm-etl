@@ -67,6 +67,7 @@ PACKAGE_VERSION = "v4.7.9"
 PACKAGE_VERSION_INT = 479
 BASE_FILENAME = "build_ceo_daily_pnl_package_v4_7_8.py"
 CLASSIFIER_FILENAME = "shopee_gift_classifier_v4_7_9.py"
+PICARE_FILENAME = "gt_picare_split_v4_7_9.py"
 V45_FILENAME = "build_ceo_daily_pnl_package_v4_5.py"
 V47_FILENAME = "build_ceo_daily_pnl_package_v4_7.py"
 DEFAULT_CONFLICTS_FILE = "config/ceo_pnl_open_conflicts_v4_7_9.csv"
@@ -908,6 +909,7 @@ def build_package(
     require_targets: bool = True,
     require_inventory: bool = True,
     require_top20_mapping: bool = True,
+    picare_scope_file: Optional[Path] = None,
 ):
     _reset_state()
     v478 = _load_v478()
@@ -925,6 +927,11 @@ def build_package(
         _v477, v476, _v475, v474, _v47 = v478._load_chain()
     gift_master = v476.load_non_revenue_gift_master(gift_master_file)
     postprocess_v479(package, v474, gift_master, conflicts_file, residual_warn_ratio, norm=v476._norm)
+    # Owner decision 2026-12-04: Picare group reported as GT_PICARE (out of displayed GT / GT_NV001).
+    picare = _load_sibling(PICARE_FILENAME, "hh_gt_picare_split_v479")
+    picare.apply(package, base45, _v475, v474, _v47, v476, v478, alias_file, bundle_file, gift_master_file,
+                 picare_scope_file or (Path(__file__).resolve().parents[1] / picare.DEFAULT_SCOPE_FILE),
+                 require_top20_mapping=require_top20_mapping)
     base45.PACKAGE_VERSION = PACKAGE_VERSION
     base45.PACKAGE_VERSION_INT = PACKAGE_VERSION_INT
     return base45, base45.clean(package)
@@ -1072,6 +1079,8 @@ def main() -> int:
     ap.add_argument("--conflicts-file", default=DEFAULT_CONFLICTS_FILE)
     ap.add_argument("--residual-warn-ratio", type=float, default=None,
                     help="Approved |other_sales_adjustment|/Net threshold; omitted = expose metric only")
+    ap.add_argument("--picare-scope", default="config/gt_picare_scope.csv",
+                    help="GT_PICARE scope (owner decision 2026-12-04)")
     ap.add_argument("--out-dir", default="outbox/packages")
     ap.add_argument("--store-db", action="store_true")
     ap.add_argument("--self-test", action="store_true")
@@ -1110,6 +1119,7 @@ def main() -> int:
         require_targets=not args.allow_missing_targets,
         require_inventory=not args.allow_missing_inventory,
         require_top20_mapping=not args.allow_unmapped_top20,
+        picare_scope_file=v476._resolve_config_path(args.picare_scope, "config/gt_picare_scope.csv"),
     )
     out_dir = Path(args.out_dir); out_dir.mkdir(parents=True, exist_ok=True)
     json_path = out_dir / f"ceo_daily_pnl_package_v4_7_9_{report_date}.json"
