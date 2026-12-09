@@ -71,6 +71,13 @@ ALLOWED_LABELS = {
     "FB - LPM Việt Nam",
     "FB - LPM Việt Nam, SET QUA 20/10",
     "OA - LPM Vietnam, SET QUA 20/10",
+
+    # 2026-12-07 business-owner decision: VN Shop orders ("Nguồn đơn hàng" =
+    # VN SHOP) are Nhanh revenue and must be loaded in full. Exact label only.
+    # Not mapped to any of the 7 canonical leaves: it lands in the builder's
+    # _UNALLOCATED bucket, which is part of Parent NHANH ACTUAL (= company
+    # Nhanh revenue) per docs/CEO_DAILY_PNL_V4_7_7_CONTRACT.md section 2.
+    "VN Shop",
 }
 
 # v2.12 exact Nhanh business rules.

@@ -8,7 +8,7 @@ Files:
 - `scripts/build_ceo_daily_pnl_package_v4_7_7.py` (builder, `PACKAGE_VERSION = "v4.7.7"`, `PACKAGE_VERSION_INT = 477`)
 - `scripts/validate_ceo_daily_pnl_package_v4_7_7.py` (validator; also runs the full v4.7.6 validator)
 - `run_daily_pnl_v4_7_7.ps1` (build → validate, fail closed, never sends email)
-- `scripts/nhanh_etl.py` (`ALLOWED_LABELS` = 7 canonical labels + 5 approved aliases = 12)
+- `scripts/nhanh_etl.py` (`ALLOWED_LABELS` = 7 canonical labels + 5 approved aliases = 12; since 2026-12-07 also `VN Shop` = 13, see below)
 
 ## 1. Approved Nhanh label aliases (business owner)
 
@@ -28,7 +28,12 @@ Exact match after outer trim only — no fuzzy, startswith, accent folding or re
 No new leaf channel is created; the canonical 7-leaf catalog is unchanged. `VN Shop`, blank labels and
 every other label not approved by the business owner are never mapped.
 
-ETL: `nhanh_etl.py` admits exactly these 12 labels (7 canonical + 5 approved aliases) into `nhanh.orders`. Builder: `NHANH_LABEL_TO_KEY`
+**2026-12-07 (owner):** `VN Shop` orders are Nhanh revenue. `nhanh_etl.py` now admits the exact label
+`VN Shop` into `nhanh.orders` (previously dropped by the ETL). It is still never mapped to a leaf: it lands
+in `_UNALLOCATED` and is therefore counted in Parent NHANH ACTUAL / company total (Gate 2 WARNING expected
+while VN Shop has sales).
+
+ETL: `nhanh_etl.py` admits exactly these 12 labels (7 canonical + 5 approved aliases) plus `VN Shop` (2026-12-07) into `nhanh.orders`. Builder: `NHANH_LABEL_TO_KEY`
 is defined in the v4.5 chain root and re-imported (fresh module object) by every layer. v4.7.7 does not
 edit the v4.5 file; it installs a scoped import overlay for the duration of its own build that adds the
 5 aliases to every v4.5 module loaded during that build

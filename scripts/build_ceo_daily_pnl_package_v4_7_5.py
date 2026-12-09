@@ -230,7 +230,7 @@ def _staff_pnl_from_raw(raw: Mapping[str, Any]) -> Dict[str, Any]:
         "source_map": {
             "source": "mtgt.sales_lines",
             "employee_filter": f"employee_code={SPECIAL_EMPLOYEE_CODE}",
-            "gross_sales": "sum(gross_revenue) excluding CVC",
+            "gross_sales": "sum(quantity_sale * unit_price) on SALE lines (same pre-VAT basis as GT parent)",
             "net_sales": "sum(net_revenue) excluding CVC",
             "cogs": "sum(quantity * unit_cogs) excluding CVC",
             "logistics_order_cost": f"{GT_SHIPPING_RATE:.0%} * net_sales (normal GT policy)",
@@ -308,7 +308,7 @@ def _fetch_special_daily(base, cur, start: dt.date, end: dt.date) -> Tuple[List[
     if not base.relation_exists(cur, "mtgt", "sales_lines"):
         return [], {"available": False, "reason": "mtgt.sales_lines missing"}
     cols = base.relation_columns(cur, "mtgt", "sales_lines")
-    required = {"sale_date", "channel_group", "employee_code", "net_revenue", "gross_revenue", "quantity", "unit_cogs"}
+    required = {"sale_date", "channel_group", "employee_code", "net_revenue", "gross_revenue", "quantity", "unit_cogs", "unit_price", "line_type", "quantity_sale"}
     missing = sorted(required - cols)
     if missing:
         return [], {"available": False, "reason": f"mtgt.sales_lines missing columns {missing}"}
@@ -320,7 +320,8 @@ def _fetch_special_daily(base, cur, start: dt.date, end: dt.date) -> Tuple[List[
     rows = base.fetch_all(cur, f"""
         SELECT
             s.sale_date::date AS report_date,
-            SUM(CASE WHEN COALESCE(s.line_type,'') <> 'CVC' THEN COALESCE(s.gross_revenue,0) ELSE 0 END)::numeric AS gross_sales,
+            -- 2026-12-07: same pre-VAT basis as the GT parent view (SALE quantity_sale * unit_price), not gross_revenue (x1.08)
+            SUM(CASE WHEN COALESCE(s.line_type,'') = 'SALE' THEN COALESCE(s.quantity_sale,0) * COALESCE(s.unit_price,0) ELSE 0 END)::numeric AS gross_sales,
             SUM(CASE WHEN COALESCE(s.line_type,'') <> 'CVC' THEN COALESCE(s.net_revenue,0) ELSE 0 END)::numeric AS net_sales,
             SUM(CASE WHEN COALESCE(s.line_type,'') <> 'CVC' THEN ({qsale} - {qret}) * COALESCE(s.unit_cogs,0) ELSE 0 END)::numeric AS sold_cogs,
             SUM(CASE WHEN COALESCE(s.line_type,'') <> 'CVC' THEN {qgift} * COALESCE(s.unit_cogs,0) ELSE 0 END)::numeric AS gift_cogs,

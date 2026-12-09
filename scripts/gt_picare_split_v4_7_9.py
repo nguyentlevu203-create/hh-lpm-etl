@@ -107,6 +107,11 @@ def _date_range(a: dt.date, b: dt.date) -> Iterable[dt.date]:
 
 # ---------------------------------------------------------------------------
 # Source queries (read-only).
+# Gross basis (fix 2026-12-07): gross_sales must use the SAME basis as the GT
+# parent row (control_tower.v_scorecard_by_channel_daily.mtgt_sales:
+# SALE lines quantity_sale * unit_price, pre-VAT). mtgt.sales_lines.gross_revenue
+# is "Doanh số bán" * 1.08 (incl. VAT); subtracting it from the pre-VAT parent
+# made GT gross negative (GT 2026-12-03: -25.5M) and left all Picare VAT in GT.
 # ---------------------------------------------------------------------------
 def fetch_picare(base, scope: Mapping[str, Sequence[str]], start: dt.date, end: dt.date, mtd_start: dt.date,
                  prev_start: dt.date, prev_end: dt.date) -> Dict[str, Any]:
@@ -124,12 +129,12 @@ def fetch_picare(base, scope: Mapping[str, Sequence[str]], start: dt.date, end: 
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cols = base.relation_columns(cur, "mtgt", "sales_lines")
             need = {"raw_payload", "customer_code", "employee_code", "quantity_sale", "quantity_gift", "quantity_return",
-                    "unit_cogs", "document_no", "line_type", "product_code"}
+                    "unit_cogs", "unit_price", "document_no", "line_type", "product_code"}
             if not need.issubset(cols):
                 raise RuntimeError(f"GT_PICARE split needs mtgt.sales_lines columns {sorted(need - cols)}")
             daily = base.fetch_all(cur, f"""
                 SELECT s.sale_date::date AS report_date, {is_nv} AS is_nv001,
-                       SUM(COALESCE(s.gross_revenue,0))::numeric AS gross_sales,
+                       SUM(CASE WHEN COALESCE(s.line_type,'') = 'SALE' THEN COALESCE(s.quantity_sale,0) * COALESCE(s.unit_price,0) ELSE 0 END)::numeric AS gross_sales,
                        SUM(COALESCE(s.net_revenue,0))::numeric AS net_sales,
                        SUM((COALESCE(s.quantity_sale,0) - COALESCE(s.quantity_return,0)) * COALESCE(s.unit_cogs,0))::numeric AS sold_cogs,
                        SUM(COALESCE(s.quantity_gift,0) * COALESCE(s.unit_cogs,0))::numeric AS gift_cogs,
@@ -161,7 +166,7 @@ def fetch_picare(base, scope: Mapping[str, Sequence[str]], start: dt.date, end: 
                            SUM(COALESCE(s.quantity_sale,0))::numeric AS qty_sale,
                            SUM(COALESCE(s.quantity_gift,0))::numeric AS qty_gift,
                            SUM(COALESCE(s.quantity_return,0))::numeric AS qty_return,
-                           SUM(COALESCE(s.gross_revenue,0))::numeric AS gross_sales,
+                           SUM(CASE WHEN COALESCE(s.line_type,'') = 'SALE' THEN COALESCE(s.quantity_sale,0) * COALESCE(s.unit_price,0) ELSE 0 END)::numeric AS gross_sales,
                            SUM(COALESCE(s.net_revenue,0))::numeric AS net_sales,
                            MIN(s.sale_date)::date AS first_purchase_date,
                            MAX(s.sale_date)::date AS last_purchase_date
